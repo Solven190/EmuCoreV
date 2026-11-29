@@ -32,11 +32,8 @@ enum class RestartRequiredSetting : uint8_t {
     GraphicsDevice = 2,
     CustomDriver = 3,
     ResolutionMultiplier = 5,
-    MemoryMapping = 6,
     AudioBackend = 7,
     ValidationLayer = 8,
-    AccurateThreadScheduling = 9,
-    EagerSurfaceSync = 10,
 };
 
 std::vector<RestartRequiredSetting> get_restart_required_settings(

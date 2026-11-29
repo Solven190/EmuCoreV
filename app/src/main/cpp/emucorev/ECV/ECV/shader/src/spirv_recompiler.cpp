@@ -141,26 +141,6 @@ static DataType apply_fragment_color_layout(DataType declared, FragmentColorLayo
     }
 }
 
-// Whether the program itself packs bytes (VPCK to U8/S8/O8) anywhere in its primary or secondary phase. Only such a native-colour
-// program can leave a packed U8x4 pixel in o0; one that never packs (a plain texture copy "VMOV.f16 o0 pa0", NFS / Uncharted)
-// leaves unpacked halves there even when its header flags do not say so, and reading them as bytes gives colour noise.
-// Matches the VPCK entry of the decoder table in usse_translator_entry.cpp: "01000pppsnuydercaaaaffftttmmmm...", the
-// destination format `ttt` (bits 40..38) is 0 = U8, 1 = S8, 2 = O8.
-static bool program_packs_bytes(const SceGxmProgram &program) {
-    const auto packs_bytes = [](const uint64_t *begin, const uint64_t *end) {
-        for (const uint64_t *word = begin; word < end; ++word) {
-            if ((*word >> 59) != 0b01000)
-                continue;
-            if (((*word >> 38) & 7) <= 2)
-                return true;
-        }
-        return false;
-    };
-    const uint64_t *primary = program.primary_program_start();
-    return packs_bytes(primary, primary + program.primary_program_instr_count)
-        || packs_bytes(program.secondary_program_start(), program.secondary_program_end());
-}
-
 static bool is_u8_alpha_color_surface(const TranslationState &state) {
     return state.hints->color_format == SCE_GXM_COLOR_FORMAT_U8_A;
 }
@@ -643,7 +623,7 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
                 // A mediump UV varying is quantised to 10 mantissa bits on GPUs that honour RelaxedPrecision, which
                 // makes large textures swim/shimmer in motion; keep them full precision regardless of the declared type.
                 const bool is_texcoord_iterator = input_id <= 0x9000;
-                spv::Decoration precision = (get_data_type_size(pa_dtype) < 4 && !features.force_full_precision && !is_texcoord_iterator) ? spv::DecorationRelaxedPrecision : spv::NoPrecision;
+                spv::Decoration precision = (get_data_type_size(pa_dtype) < 4 && !is_texcoord_iterator) ? spv::DecorationRelaxedPrecision : spv::NoPrecision;
                 pa_iter_var = create_fragment_iterator(b, translation_state, precision, pa_iter_type, pa_name.c_str(), pa_loc);
             }
 
@@ -862,7 +842,7 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
             }
 
             if (store_type == DataType::F16)
-                b.setPrecision(tex_query_info.sampler, features.force_full_precision ? spv::NoPrecision : spv::DecorationRelaxedPrecision);
+                b.setPrecision(tex_query_info.sampler, spv::DecorationRelaxedPrecision);
             tex_query_infos.push_back(tex_query_info);
 
             pa_offset += size;
@@ -935,10 +915,11 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
                 target_to_store.type = DataType::F32;
         }
 
-        // a native-colour program usually finds the surface pixel in o0 in its register layout, see fragment_color_layout
-        target_to_store.type = apply_fragment_color_layout(target_to_store.type, fragment_color_layout(fragment_input_in_surface_layout(program), translation_state.hints->color_format));
+        // a native-colour program that handles the packed pixel itself finds it in o0 in its register layout, see
+        // fragment_color_layout and fragment_input_is_surface_word (B046/B168); a half program gets the unpacked halves
+        target_to_store.type = apply_fragment_color_layout(target_to_store.type, fragment_color_layout(fragment_input_is_surface_word(program), translation_state.hints->color_format));
 
-        spv::Decoration precision = (get_data_type_size(target_to_store.type) < 4 && !features.force_full_precision) ? spv::DecorationRelaxedPrecision : spv::NoPrecision;
+        spv::Decoration precision = (get_data_type_size(target_to_store.type) < 4) ? spv::DecorationRelaxedPrecision : spv::NoPrecision;
         if (target_to_store.type == DataType::INT16 || target_to_store.type == DataType::UINT16)
             // a F16 cannot hold a INT16 or UINT16
             precision = spv::NoPrecision;
@@ -1776,9 +1757,12 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
     }
 
     // native-colour programs usually leave o0 in the surface's register layout, see fragment_color_layout
-    color_val_operand.type = apply_fragment_color_layout(color_val_operand.type, fragment_color_layout(fragment_output_in_surface_layout(program) && program_packs_bytes(program), translate_state.hints->color_format));
+    // (or hand the packed input word back unchanged, B157, see fragment_program_returns_input_word)
+    const bool output_in_surface_layout = (fragment_output_in_surface_layout(program) && fragment_program_packs_bytes(program))
+        || (fragment_input_in_surface_layout(program) && fragment_program_returns_input_word(program));
+    color_val_operand.type = apply_fragment_color_layout(color_val_operand.type, fragment_color_layout(output_in_surface_layout, translate_state.hints->color_format));
 
-    spv::Decoration precision = (get_data_type_size(color_val_operand.type) < 4 && !features.force_full_precision) ? spv::DecorationRelaxedPrecision : spv::NoPrecision;
+    spv::Decoration precision = (get_data_type_size(color_val_operand.type) < 4) ? spv::DecorationRelaxedPrecision : spv::NoPrecision;
     if (color_val_operand.type == DataType::INT16 || color_val_operand.type == DataType::UINT16)
         // a F16 cannot hold a INT16 or UINT16
         precision = spv::NoPrecision;
@@ -2272,61 +2256,6 @@ static void generate_update_mask_body(spv::Builder &b, TranslationState &transla
     b.createStore(mask_v, out);
 }
 
-// Adds NoContraction to every float multiply/add result so the driver must round each operation
-// separately instead of fusing a*b+c into one fma. Drivers differ in whether they contract, and
-// shaders that work on large values (e.g. hashes of a growing time uniform) then give per-driver
-// results. Annotations are inserted after the module's existing decorations (before types).
-static void decorate_no_contraction(SpirvCode &code) {
-    constexpr size_t header_words = 5;
-    if (code.size() <= header_words)
-        return;
-    const auto is_preamble = [](uint32_t op) {
-        switch (op) {
-        case spv::OpCapability: case spv::OpExtension: case spv::OpExtInstImport: case spv::OpMemoryModel:
-        case spv::OpEntryPoint: case spv::OpExecutionMode: case spv::OpExecutionModeId: case spv::OpString:
-        case spv::OpSourceExtension: case spv::OpSource: case spv::OpSourceContinued: case spv::OpName:
-        case spv::OpMemberName: case spv::OpModuleProcessed: case spv::OpDecorate: case spv::OpMemberDecorate:
-        case spv::OpDecorationGroup: case spv::OpGroupDecorate: case spv::OpGroupMemberDecorate:
-        case spv::OpDecorateId: case spv::OpDecorateString: case spv::OpMemberDecorateString:
-        case spv::OpLine: case spv::OpNoLine:
-            return true;
-        default:
-            return false;
-        }
-    };
-    size_t insert_at = 0;
-    std::vector<uint32_t> targets;
-    for (size_t i = header_words; i < code.size();) {
-        const uint32_t word_count = code[i] >> 16;
-        const uint32_t op = code[i] & 0xFFFF;
-        if (word_count == 0 || i + word_count > code.size())
-            return; // malformed: leave the module untouched
-        if (insert_at == 0 && !is_preamble(op))
-            insert_at = i;
-        switch (op) {
-        case spv::OpFMul: case spv::OpFAdd: case spv::OpFSub: case spv::OpFNegate: case spv::OpVectorTimesScalar:
-        case spv::OpMatrixTimesScalar: case spv::OpVectorTimesMatrix: case spv::OpMatrixTimesVector:
-        case spv::OpMatrixTimesMatrix: case spv::OpDot:
-            if (word_count >= 3)
-                targets.push_back(code[i + 2]);
-            break;
-        default:
-            break;
-        }
-        i += word_count;
-    }
-    if (targets.empty() || insert_at == 0)
-        return;
-    std::vector<uint32_t> decorations;
-    decorations.reserve(targets.size() * 3);
-    for (const uint32_t id : targets) {
-        decorations.push_back((3u << 16) | spv::OpDecorate);
-        decorations.push_back(id);
-        decorations.push_back(spv::DecorationNoContraction);
-    }
-    code.insert(code.begin() + static_cast<std::ptrdiff_t>(insert_at), decorations.begin(), decorations.end());
-}
-
 static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const std::string &shader_hash, const FeatureState &features, TranslationState &translation_state, bool force_shader_debug, const std::function<bool(const std::string &ext, const std::string &dump)> &dumper, bool dump_disassembly) {
     SpirvCode spirv;
 
@@ -2508,8 +2437,6 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
 #endif
 
     b.dump(spirv);
-    if (features.no_fp_contraction)
-        decorate_no_contraction(spirv);
 
 #ifndef NDEBUG
     if (LOG_SHADER_CODE || force_shader_debug) {

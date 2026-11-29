@@ -149,7 +149,6 @@
     <string name="settings_core_audio_title">Ses</string>
     <string name="settings_core_pstv_mode">PSTV modunu etkinleştir</string>
     <string name="settings_core_stretch_display">Ekran alanını genişlet</string>
-    <string name="settings_core_fps_hack">FPS hilesi</string>
     <string name="settings_frame_limit">Kare hızı sınırı</string>
     <string name="settings_frame_limit_unlimited">Sınırsız</string>
     <string name="settings_core_vsync">Dikey senkronizasyon</string>
@@ -169,7 +168,6 @@
     <string name="settings_core_async_pipeline">Eşzamansız pipeline derlemesi</string>
     <string name="settings_core_shader_compilation_notice">Gölgelendirici (Shader) derleme bildirimini göster</string>
     <string name="settings_core_shader_caching_warn">Gölgelendirici önbelleğe alma uyarısını göster</string>
-    <string name="settings_core_disable_surface_sync">Yüzey senkronizasyonunu devre dışı bırak</string>
     <string name="settings_core_gamepad_overlay">Oyun kolu (Gamepad) arayüzünü göster</string>
     <string name="settings_core_touchpad_cursor">Dokunmatik yüzey imlecini göster</string>
     <string name="settings_core_overlay_scale_label">Arayüz ölçeği</string>
@@ -196,7 +194,6 @@
     <string name="settings_help_dialog_tip">Her seferinde yalnızca bir seçeneği değiştirin ve gerçekten neyin iyileştiğini görmek için aynı oyun sahnesini test edin.</string>
     <string name="settings_help_pstv_mode">Bunu bekleyen oyunlar için PlayStation TV modunu etkinleştirir.\n\nBelirli bir oyunda uyumluluk sorunları, eksik sistem davranışı veya garip yükleme problemleri varsa kullanın. Oyunlar zaten doğru açılıp çalışıyorsa varsayılanda bırakın, çünkü değiştirmek yeni hatalar oluşturabilir.</string>
     <string name="settings_help_stretch_display">Ekranın daha büyük bir kısmını doldurur, ancak görüntüyü uzatabilir.\n\nZaten iyi çalışan oyunlarda görüntü netliği, ölçekleme veya görsel kararlılığı artırmak için kullanın. FPS düşerse, telefon ısınırsa veya grafikler kararsızlaşırsa azaltın ya da varsayılana dönün.</string>
-    <string name="settings_help_fps_hack">Bazı oyunlarda normal kare sınırını kaldırır. Hızı artırabilir, ancak zamanlamayı bozabilir.\n\nTest, yavaş bölümleri geçme veya oyuna özel davranışları aşmak için kullanın. Normal oynanışta zamanlama, fizik, ara sahneler veya kontroller doğru kalmalıysa kaçının.</string>
     <string name="settings_help_frame_limit">Taklit edilen Vita zamanlamasını değiştirmeden gösterilen kareleri sınırlar. Güç tüketimini ve ısınmayı azaltmak için 30 veya 45 FPS kullanın.</string>
     <string name="settings_help_vsync">Ekran yırtılmasını azaltır, ancak bazı oyunlarda performansı düşürebilir.\n\nZaten iyi çalışan oyunlarda görüntü netliği, ölçekleme veya görsel kararlılığı artırmak için kullanın. FPS düşerse, telefon ısınırsa veya grafikler kararsızlaşırsa azaltın ya da varsayılana dönün.</string>
     <string name="settings_help_resolution">Daha yüksek değerler görüntüyü daha keskin yapar, ancak daha fazla GPU gücü kullanır.\n\nZaten iyi çalışan oyunlarda görüntü netliği, ölçekleme veya görsel kararlılığı artırmak için kullanın. FPS düşerse, telefon ısınırsa veya grafikler kararsızlaşırsa azaltın ya da varsayılana dönün.</string>
@@ -207,7 +204,6 @@
     <string name="settings_help_async_pipeline">Takılmaları azaltmak için grafik hatlarını arka planda derler.\n\nİlk çalıştırmadan sonra shader veya texture takılmalarını azaltmak için kullanın. Bozuk dokular, siyah ekran veya cache sonrası tekrarlanabilir çökmeler olursa kapatın.</string>
     <string name="settings_help_shader_compilation_notice">Yeni gölgelendiriciler derlenirken gösterir.\n\nEmülatör arayüzünü veya oyun içi sistem görünümünü tercihinize uydurmak istediğinizde kullanın. Ek bilgiye veya görsel değişikliğe ihtiyacınız yoksa varsayılanda bırakın.</string>
     <string name="settings_help_shader_caching_warn">Oyun başlangıcında ilk gölgelendirici önbelleğe alma aşamasında köşede bir mesaj gösterir.\n\nEmülatör arayüzünü veya oyun içi sistem görünümünü tercihinize uydurmak istediğinizde kullanın. Ek bilgiye veya görsel değişikliğe ihtiyacınız yoksa varsayılanda bırakın.</string>
-    <string name="settings_help_disable_surface_sync">Bazı cihazlarda hızı artırabilir, ancak dengesizliğe neden olabilir.\n\nOyun yavaşsa, takılıyorsa veya cihazda CPU/GPU payı varsa kullanın. Çökme, ses çıtırtısı, ısınma, pil tüketimi veya bozuk zamanlama görürseniz kapatın ya da azaltın.</string>
     <string name="settings_help_gamepad_overlay">Fiziksel bir oyun kolu kullanmadığınızda ekran üstü kontrolleri gösterir.\n\nDokunmatik veya kontrolcü girişini oynama tarzınıza yaklaştırmak için kullanın. Kontroller zaten doğru hissediliyorsa değiştirmeyin; aşırı değerler nişan almayı, menüleri veya dokunmatik özellikleri zorlaştırabilir.</string>
     <string name="settings_help_touchpad_cursor">Ön veya arka dokunmatik giriş kullanan oyunlar için dokunmatik imleci gösterir.\n\nDokunmatik veya kontrolcü girişini oynama tarzınıza yaklaştırmak için kullanın. Kontroller zaten doğru hissediliyorsa değiştirmeyin; aşırı değerler nişan almayı, menüleri veya dokunmatik özellikleri zorlaştırabilir.</string>
     <string name="settings_help_overlay_scale">Ekran üstü kontrollerin boyutunu değiştirir.\n\nDokunmatik veya kontrolcü girişini oynama tarzınıza yaklaştırmak için kullanın. Kontroller zaten doğru hissediliyorsa değiştirmeyin; aşırı değerler nişan almayı, menüleri veya dokunmatik özellikleri zorlaştırabilir.</string>
@@ -279,8 +275,6 @@
     <string name="settings_bgm_volume_value">%%%1$d</string>
     <string name="settings_show_touch_switch">Dokunmatik anahtarını göster</string>
     <string name="settings_help_show_touch_switch">Oyun sırasında dokunmatik mod anahtarını gösterir.\n\nDokunmatik veya kontrolcü girişini oynama tarzınıza yaklaştırmak için kullanın. Kontroller zaten doğru hissediliyorsa değiştirmeyin; aşırı değerler nişan almayı, menüleri veya dokunmatik özellikleri zorlaştırabilir.</string>
-    <string name="settings_turbo_mode">Turbo modu</string>
-    <string name="settings_help_turbo_mode">Oyunu normalden daha hızlı çalıştırır. Düzenli oyun oynamak için değil, yükleme ve test için kullanışlıdır.\n\nTest, yavaş bölümleri geçme veya oyuna özel davranışları aşmak için kullanın. Normal oynanışta zamanlama, fizik, ara sahneler veya kontroller doğru kalmalıysa kaçının.</string>
     <string name="settings_boot_apps_fullscreen">Uygulamaları tam ekranda başlat</string>
     <string name="settings_help_boot_apps_fullscreen">Oyunları tam ekranda başlatır.\n\nEmülatör arayüzünü veya oyun içi sistem görünümünü tercihinize uydurmak istediğinizde kullanın. Ek bilgiye veya görsel değişikliğe ihtiyacınız yoksa varsayılanda bırakın.</string>
     <string name="settings_http_features">HTTP özellikleri</string>
@@ -333,13 +327,6 @@
     <string name="settings_gpu_driver_status_renderer_desc">Özel GPU sürücüleri yalnızca Vulkan ile çalışır. Bu sürücüyü kullanmak için işleyiciyi Vulkan olarak değiştirin.</string>
     <string name="settings_gpu_driver_status_broken">Sürücü arşivi eksik: %1$s bulunamadı</string>
     <string name="settings_gpu_driver_status_broken_desc">Sürücü meta verileri mevcut, ancak Vulkan kütüphanesi eksik. Sürücüyü yeniden yükleyin.</string>
-    <string name="settings_memory_mapping">Bellek eşleme</string>
-    <string name="settings_help_memory_mapping">Vulkan bellek eşleme modunu değiştirir. Çift ara bellek (Double-buffer) en güvenli varsayılandır.\n\nBelirli bir oyunda uyumluluk sorunları, eksik sistem davranışı veya garip yükleme problemleri varsa kullanın. Oyunlar zaten doğru açılıp çalışıyorsa varsayılanda bırakın, çünkü değiştirmek yeni hatalar oluşturabilir.</string>
-    <string name="settings_memory_mapping_disabled">Devre dışı</string>
-    <string name="settings_memory_mapping_double_buffer">Çift ara bellek (Double-buffer)</string>
-    <string name="settings_memory_mapping_external_host">Harici ana bilgisayar</string>
-    <string name="settings_memory_mapping_page_table">Sayfa tablosu</string>
-    <string name="settings_memory_mapping_native_buffer">Yerel ara bellek (Native buffer)</string>
     <string name="settings_log_active_shaders">Aktif gölgelendiricileri (shader) kaydet</string>
     <string name="settings_help_log_active_shaders">Aktif gölgelendirici bilgilerini günlüğe yazar.\n\nYalnızca log toplamak veya hata teşhisi yapmak için kullanın. Oynarken kapalı tutun; debug özellikleri emülatörü yavaşlatabilir, logları doldurabilir veya geliştirici görselleri gösterebilir.</string>
     <string name="settings_log_uniforms">Uniformları kaydet</string>
@@ -350,8 +337,6 @@
     <string name="settings_help_archive_install_log">İçerik yükleme sırasında daha ayrıntılı günlükler ekler.\n\nYalnızca log toplamak veya hata teşhisi yapmak için kullanın. Oynarken kapalı tutun; debug özellikleri emülatörü yavaşlatabilir, logları doldurabilir veya geliştirici görselleri gösterebilir.</string>
     <string name="settings_color_surface_debug">Renk yüzeyi hata ayıklama</string>
     <string name="settings_help_color_surface_debug">Grafik hata ayıklama için yüzeyleri vurgular.\n\nYalnızca log toplamak veya hata teşhisi yapmak için kullanın. Oynarken kapalı tutun; debug özellikleri emülatörü yavaşlatabilir, logları doldurabilir veya geliştirici görselleri gösterebilir.</string>
-    <string name="settings_spirv_shader_mode">SPIR-V gölgelendirici modu</string>
-    <string name="settings_help_spirv_shader_mode">Desteklendiğinde SPIR-V gölgelendiricilerini kullanır.\n\nYalnızca log toplamak veya hata teşhisi yapmak için kullanın. Oynarken kapalı tutun; debug özellikleri emülatörü yavaşlatabilir, logları doldurabilir veya geliştirici görselleri gösterebilir.</string>
     <string name="settings_discord_rich_presence">Discord zengin varlık (Rich presence)</string>
     <string name="settings_help_discord_rich_presence">Mevcut olduğunda Discord durum entegrasyonuna izin verir.\n\nEmülatör arayüzünü veya oyun içi sistem görünümünü tercihinize uydurmak istediğinizde kullanın. Ek bilgiye veya görsel değişikliğe ihtiyacınız yoksa varsayılanda bırakın.</string>
     <string name="settings_check_for_updates">Güncellemeleri kontrol et</string>
@@ -1400,10 +1385,6 @@
     <string name="profile_trophy_progress_format">%1$d/%2$d açıldı</string>
     <string name="nav_my_lists">Listelerim</string>
     <string name="drive_category_save_data">Kayıt verileri</string>
-    <string name="settings_core_accurate_thread_scheduling">Hassas iş parçacığı zamanlaması</string>
-    <string name="settings_core_guest_cores">Misafir CPU çekirdekleri</string>
-    <string name="settings_help_accurate_thread_scheduling">Misafir yürütmeyi aynı anda sınırlar ve Vita iş parçacığı önceliklerini daha katı uygular.\n\nBaşlatma takılırsa, zamanlama hataları veya kararsız yükleme olursa bunu oyun başına etkinleştirin. Performansı düşürebilir; bir oyun gerektirmedikçe kapalı bırakın.</string>
-    <string name="settings_help_guest_cores">Hassas iş parçacığı zamanlaması etkinken aynı anda kaç misafir iş parçacığının çalışabileceğini belirler. Tek çekirdek en güvenli varsayılandır; yüksek değerler hızı artırabilir ancak zamanlama sorunlarını geri getirebilir.</string>
     <string name="settings_pro_feature_stats_title">Gelişmiş istatistikler</string>
     <string name="settings_pro_feature_stats_desc">Profilinde haftalık etkinlik, seriler, oyun süresi geçmişi ve küresel sıralama.</string>
     <string name="settings_pro_feature_custom_title">Profil kişiselleştirme</string>
@@ -1481,7 +1462,14 @@
     <string name="emulation_savestate_loaded_toast">Yüklendi</string>
     <string name="emulation_savestate_deleted_toast">Silindi</string>
     <string name="emulation_savestate_failed_toast">İşlem tamamlanamadı</string>
+    <string name="emulation_savestate_save_failed_title">Durum kaydı başarısız</string>
+    <string name="emulation_savestate_failure_no_space">Durum kaydı için yeterli boş depolama alanı yok.</string>
+    <string name="emulation_savestate_failure_storage">Durum kaydı depolamaya yazılamadı.</string>
+    <string name="emulation_savestate_failure_internal">Emülatör oyunun durumunu yakalayamadı. Oyun çalışmaya devam ediyor; yeniden kaydetmeyi deneyin.</string>
+    <string name="emulation_savestate_failure_not_running">Çalışan bir oyun yok.</string>
     <string name="emulation_savestate_other_version_toast">Bu durum kaydı uygulamanın farklı bir sürümüyle oluşturuldu ve yüklenemiyor. Dosya korundu.</string>
+    <string name="savestate_unsupported_version">Eski bir sürümle oluşturuldu — yüklenemez</string>
+    <string name="native_ui_saves_unsupported">Eski bir sürümle oluşturuldu — yüklenemez</string>
     <string name="emulation_savestate_other_version_boot_toast">Hızlı kayıt uygulamanın farklı bir sürümüyle oluşturuldu ve yüklenemiyor. Oyun normal şekilde başlatılıyor; dosya korundu.</string>
     <string name="emulation_savestate_vulkan_only">Kayıt durumları Vulkan oluşturucusunu gerektirir</string>
     <string name="emulation_savestate_refused_no_game">Çalışan bir oyun yok, durum kaydedilemez</string>
@@ -1618,6 +1606,9 @@
     <string name="library_sort_title_asc">İsim A-Z</string>
     <string name="library_sort_title_desc">İsim Z-A</string>
     <string name="library_sort_recent_desc">Son güncellenenler</string>
+    <string name="library_recent_title">Son açılanlar</string>
+    <string name="settings_show_recent_games">Son oyunları göster</string>
+    <string name="settings_show_recent_games_desc">Ana ekranda son oynanan oyunlar bölümünü görüntüleyin.</string>
     <string name="library_sort_recent_asc">En eski güncellenenler</string>
     <string name="library_sort_size_desc">En büyük</string>
     <string name="library_sort_size_asc">En küçük</string>
@@ -1816,6 +1807,7 @@
     <string name="native_ui_trophies">Kupalar</string>
     <string name="native_ui_settings">Ayarlar</string>
     <string name="native_ui_saves">Hızlı Kayıtlar</string>
+    <string name="native_ui_installer">Paket Yükleyici</string>
     <string name="native_ui_saves_quick">Hızlı Kayıt</string>
     <string name="native_ui_saves_slot">Yuva %1$d</string>
     <string name="native_ui_saves_count">Kayıtlar: %1$d</string>

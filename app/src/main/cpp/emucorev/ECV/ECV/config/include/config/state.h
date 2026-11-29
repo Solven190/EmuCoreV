@@ -76,23 +76,19 @@ struct Config {
         // 0 = follow the multisample mode the game asks for, 1/2/4 = force this sample count for every scene (clamped to the device);
         // runtime only, never read from or written to the config files
         int msaa_samples_override = 0;
-        bool disable_surface_sync = false;
         std::string screen_filter = "Bilinear";
-        std::string memory_mapping = "double-buffer";
+        // Memory mapping method a save state was recorded with (MappingMethod value), -1 = the renderer picks the method
+        // from the GPU capabilities; runtime only, never read from or written to the config files
+        int memory_mapping_override = -1;
         bool v_sync = true;
         int anisotropic_filtering = 1;
         bool async_pipeline_compilation = true;
         bool show_compile_shaders = false;
         bool show_shader_cache_warn = true;
-        bool accurate_thread_scheduling = false;
-        bool eager_surface_sync = false;
-        int guest_cores = 1;
         bool import_textures = false;
         bool export_textures = false;
-        bool export_as_png = false;
-        bool fps_hack = false;
+        bool export_as_png = true;
         bool shader_cache = true;
-        bool spirv_shader = false;
         bool texture_cache = true;
         bool stretch_the_display_area = false;
         bool fullscreen_hd_res_pixel_perfect = false;

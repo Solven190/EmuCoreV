@@ -19,6 +19,7 @@
 
 #include <renderer/texture_cache.h>
 #include <renderer/vulkan/msaa.h>
+#include <renderer/vulkan/surface_cache.h>
 
 #include <renderer/types.h>
 #include <renderer/vulkan/depth_stencil_model.h>
@@ -27,8 +28,10 @@
 #include <renderer/vulkan/visibility_model.h>
 #include <shader/uniform_block.h>
 #include <renderer/vulkan/frame_command_buffer_cursor.h>
+#include <renderer/vulkan/texture_memory.h>
 #include <renderer/vulkan/yuv_convert.h>
 #include <renderer/vulkan/vertex_stream.h>
+#include <chrono>
 #include <unordered_map>
 #include <vkutil/objects.h>
 
@@ -61,8 +64,18 @@ struct TextureCacheEntry {
     bool is_cube;
     uint16_t mip_count;
     uint32_t memory_needed;
+    // bytes of the image allocation (VMA), counted against the texture budget (texture_memory.h); 0 = no image
+    uint64_t resident_bytes = 0;
     // GPU side of a YUV texture (null for every other texture)
     std::unique_ptr<YuvEntryData> yuv;
+};
+
+// Handles of a texture image the cache dropped, destroyed once the GPU completed every submit that could read it.
+struct RetiredImage {
+    vk::Image image;
+    vk::ImageView view;
+    vk::Sampler sampler;
+    vma::Allocation allocation;
 };
 
 struct VKTextureCache : public TextureCache {
@@ -80,6 +93,38 @@ struct VKTextureCache : public TextureCache {
 
     std::array<TextureCacheEntry, TextureCacheSize> textures;
     std::vector<vk::Sampler> samplers;
+
+    // ---- memory policy (texture_memory.h, B158) ----
+    // dropped images waiting for the GPU (timeline submit tracking; with fences they go to the frame destroy queue)
+    texmem::RetireQueue<RetiredImage> retired_images;
+    // bytes of every image the cache currently owns
+    uint64_t resident_bytes = 0;
+    // budget from the probed device-local heap, and the cap learned from an allocation failure (0 = none)
+    uint64_t static_budget_bytes = 0;
+    uint64_t learned_cap_bytes = 0;
+    // live heap budget (VK_EXT_memory_budget), refreshed every budget_refresh_misses misses
+    texmem::HeapState heap_state;
+    uint32_t misses_since_heap_query = 0;
+    static constexpr uint32_t budget_refresh_misses = 16;
+    // diagnostics (WARN line every few seconds while memory moves, see log_memory_state)
+    uint64_t evictions_total = 0;
+    uint64_t retired_total = 0;
+    uint64_t alloc_failures_total = 0;
+    uint64_t last_logged_resident = 0;
+    std::chrono::steady_clock::time_point next_memory_log{};
+    // once per frame: one WARN line with the cache budget state and the VMA heap usage when it changed by >= 32 MiB
+    void log_memory_state();
+
+    // a scene submit signalled `timeline_value`: the images dropped since the previous submit are covered by it
+    void on_scene_submitted(uint64_t timeline_value);
+    // destroys at most max_objects dropped images the GPU is done with
+    void collect_retired(size_t max_objects = texmem::max_destroys_per_collect);
+    // drops the image of a cache slot (deferred destruction tied to GPU completion)
+    void retire_image(TextureCacheEntry &entry);
+    // evicts least recently used slots until `incoming` more bytes fit the budget
+    void make_room(uint64_t incoming);
+    // creates the image of the slot being configured; an out-of-memory failure evicts, waits for retired memory and retries
+    void create_texture_image(vkutil::Image &image, const vk::ImageCreateInfo &image_info);
 
     TextureCacheEntry *current_texture = nullptr;
     const SceGxmTexture *gxm_texture = nullptr;
@@ -243,7 +288,8 @@ struct SyncSignalRequest {
 struct ColorSurfaceCacheInfo;
 
 struct PostSurfaceSyncRequest {
-    ColorSurfaceCacheInfo *cache_info;
+    // self-contained: the surface slot may be gone or reused when the wait thread runs it (B165)
+    PostSurfaceSync job;
 };
 
 using CallbackRequestFunction = std::function<void()>;
@@ -376,6 +422,10 @@ struct VKContext : public renderer::Context {
     uint16_t last_vert_texture_count = ~0;
     vk::DescriptorSet last_vert_texture_descriptor;
     uint16_t last_frag_texture_count = ~0;
+    // unit masks the cached sets were written for: units outside the mask hold the default image, so a program with the same
+    // count but other used units must not reuse the set
+    uint32_t last_vert_textures_used = 0;
+    uint32_t last_frag_textures_used = 0;
     vk::DescriptorSet last_frag_texture_descriptor;
 
     VKRenderTarget *render_target = nullptr;

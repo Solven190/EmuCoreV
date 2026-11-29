@@ -730,7 +730,7 @@ private fun ControlsTab(config: VitaCoreConfig, controlsVisible: Boolean, callba
 @Composable
 private fun DisplayTab(config: VitaCoreConfig, callbacks: EmulationMenuCallbacks) {
     // Only options the running session can apply immediately are offered (see LiveGraphicsSettings).
-    val live = remember(config.backendRenderer, config.customDriverName, callbacks.liveResolutionLimit) {
+    val live = remember(config.backendRenderer, callbacks.liveResolutionLimit) {
         LiveGraphicsSettings.liveOptions(LiveGraphicsSettings.capabilities(config, callbacks.liveResolutionLimit))
     }
     MenuSection(
@@ -808,23 +808,6 @@ private fun DisplayTab(config: VitaCoreConfig, callbacks: EmulationMenuCallbacks
             onSelected = callbacks.onFrameLimit
         )
         MenuToggleRow(
-            label = stringResource(R.string.settings_core_fps_hack),
-            checked = config.fpsHack,
-            onCheckedChange = callbacks.onFpsHack
-        )
-        if (LiveGraphicsSettings.Option.TURBO_MODE in live) {
-            MenuToggleRow(
-                label = stringResource(R.string.settings_turbo_mode),
-                checked = config.turboMode,
-                onCheckedChange = callbacks.onTurboMode
-            )
-        }
-        MenuToggleRow(
-            label = stringResource(R.string.settings_core_disable_surface_sync),
-            checked = config.disableSurfaceSync,
-            onCheckedChange = callbacks.onDisableSurfaceSync
-        )
-        MenuToggleRow(
             label = stringResource(R.string.settings_core_shader_compilation_notice),
             checked = config.showCompileShaders,
             onCheckedChange = callbacks.onShowShaderNotice
@@ -861,7 +844,9 @@ private fun SaveStatesTab(
     val slot = saveStates.slots.firstOrNull { it.slot == selected }
     val hasState = slot?.exists == true
     val busy = saveStates.busy || !saveStates.canInteract
-    val statusText = if (slot?.exists == true) {
+    val statusText = if (slot?.exists == true && slot.unsupported) {
+        stringResource(R.string.savestate_unsupported_version)
+    } else if (slot?.exists == true) {
         stringResource(R.string.emulation_savestate_saved_at, formatSaveStateDate(slot.timestamp))
     } else {
         stringResource(R.string.emulation_savestate_empty)
@@ -914,7 +899,8 @@ private fun SaveStateActionBar(
 ) {
     val slotOrder = SaveStateRepository.SLOT_ORDER
     val selected = slotOrder[slotOrder.indexOf(saveStates.selectedSlot).coerceAtLeast(0)]
-    val hasState = saveStates.slots.firstOrNull { it.slot == selected }?.exists == true
+    val selectedSlot = saveStates.slots.firstOrNull { it.slot == selected }
+    val hasState = selectedSlot?.exists == true
     val busy = saveStates.busy || !saveStates.canInteract
     Row(
         modifier = Modifier
@@ -933,7 +919,7 @@ private fun SaveStateActionBar(
         SaveStateActionButton(
             icon = Icons.Rounded.Restore,
             contentDescription = stringResource(R.string.emulation_savestate_load_action),
-            enabled = hasState && !busy && !saveStates.vulkanOnly,
+            enabled = hasState && selectedSlot?.unsupported != true && !busy && !saveStates.vulkanOnly,
             showProgress = saveStates.busy && !saveStates.busySaving,
             onClick = { callbacks.onSaveStateLoad(selected) },
             modifier = Modifier.weight(1f)
@@ -1770,10 +1756,7 @@ data class EmulationMenuCallbacks(
     /** Resolution the session renders right now (0 = unknown); the chip shows this, not the stored profile value. */
     val liveResolution: Float = 0f,
     val onStretchDisplay: (Boolean) -> Unit,
-    val onFpsHack: (Boolean) -> Unit,
     val onFrameLimit: (Int) -> Unit,
-    val onTurboMode: (Boolean) -> Unit,
-    val onDisableSurfaceSync: (Boolean) -> Unit,
     val onShowShaderNotice: (Boolean) -> Unit,
     val onPstvMode: (Boolean) -> Unit,
     val onGamepadDeadzone: (Float) -> Unit,

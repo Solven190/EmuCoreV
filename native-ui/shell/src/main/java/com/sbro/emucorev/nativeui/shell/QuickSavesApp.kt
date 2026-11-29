@@ -14,6 +14,8 @@ data class ShellSaveSlot(
     val thumbnail: File?,
     val timestampMillis: Long,
     val sizeBytes: Long,
+    /** Written by an engine version this build refuses to load: listed dimmed, not startable. */
+    val unsupported: Boolean = false,
 )
 
 data class ShellSaveGame(
@@ -38,11 +40,18 @@ interface ShellSaveSource {
 class QuickSavesApp(private val source: ShellSaveSource) : ShellApp(TITLE_ID) {
     private var games: List<ShellSaveGame> = emptyList()
     private var openGame = -1
+    /** Slot of [openGame] last loaded from this application (the shell returns onto it). */
+    private var loadedSlot = -1
 
-    override fun open(host: ShellAppHost) {
+    private fun loadGames() {
         games = runCatching { source.load() }.getOrDefault(emptyList()).filter { it.slots.isNotEmpty() }
             .sortedByDescending { game -> game.slots.maxOf { it.timestampMillis } }
+    }
+
+    override fun open(host: ShellAppHost) {
+        loadGames()
         openGame = -1
+        loadedSlot = -1
         host.show(rootPage(host), ShellTransition.OPEN)
     }
 
@@ -50,16 +59,46 @@ class QuickSavesApp(private val source: ShellSaveSource) : ShellApp(TITLE_ID) {
         when (key) {
             ROOT -> if (row in games.indices) {
                 openGame = row
+                loadedSlot = -1
                 host.show(gamePage(host, games[row]), ShellTransition.PUSH)
             }
             GAME -> games.getOrNull(openGame)?.let { game ->
-                game.slots.getOrNull(row)?.let { source.resume(game.titleId, it.slot) }
+                game.slots.getOrNull(row)?.let {
+                    loadedSlot = it.slot
+                    source.resume(game.titleId, it.slot)
+                }
             }
         }
     }
 
     override fun onBack(host: ShellAppHost, key: Int) {
+        loadedSlot = -1
         if (key == GAME) host.show(rootPage(host, openGame), ShellTransition.POP) else host.close()
+    }
+
+    // "" = the game list, otherwise "<title id> <slot>" of the open game (slot -1: none loaded).
+    override fun sessionState(): String =
+        games.getOrNull(openGame)?.let { "${it.titleId} $loadedSlot" }.orEmpty()
+
+    override fun restore(host: ShellAppHost, state: String) {
+        loadGames()
+        val parts = state.split(' ')
+        openGame = games.indexOfFirst { it.titleId == parts.getOrNull(0) }
+        loadedSlot = parts.getOrNull(1)?.toIntOrNull() ?: -1
+        host.show(currentPage(host), ShellTransition.RESTORE)
+    }
+
+    override fun onReturn(host: ShellAppHost) {
+        // A save made while the game ran must be listed; the position stays where it was.
+        val titleId = games.getOrNull(openGame)?.titleId
+        loadGames()
+        openGame = games.indexOfFirst { it.titleId == titleId }
+        host.show(currentPage(host), ShellTransition.REPLACE)
+    }
+
+    private fun currentPage(host: ShellAppHost): ShellPage {
+        val game = games.getOrNull(openGame) ?: return rootPage(host).also { openGame = -1; loadedSlot = -1 }
+        return gamePage(host, game, game.slots.indexOfFirst { it.slot == loadedSlot })
     }
 
     private fun rootPage(host: ShellAppHost, focus: Int = -1): ShellPage {
@@ -69,9 +108,9 @@ class QuickSavesApp(private val source: ShellSaveSource) : ShellApp(TITLE_ID) {
         return page(host, text, ROOT, host.string(R.string.native_ui_saves), rows, focus)
     }
 
-    private fun gamePage(host: ShellAppHost, game: ShellSaveGame): ShellPage {
+    private fun gamePage(host: ShellAppHost, game: ShellSaveGame, focus: Int = -1): ShellPage {
         val text = PafText(host.resources)
-        return page(host, text, GAME, game.title, game.slots.map { slotRow(host, text, it) })
+        return page(host, text, GAME, game.title, game.slots.map { slotRow(host, text, it) }, focus)
     }
 
     private fun page(host: ShellAppHost, text: PafText, key: Int, title: String, rows: List<ShellRow>,
@@ -119,8 +158,20 @@ class QuickSavesApp(private val source: ShellSaveSource) : ShellApp(TITLE_ID) {
         val name = if (slot.slot == 0) host.string(R.string.native_ui_saves_quick)
             else host.string(R.string.native_ui_saves_slot).format(slot.slot)
         text.line(c, name, 270f, 34f, 590f, text.paint(24f, bold = true))
+        if (slot.unsupported) {
+            // Dimmed and not selectable: the file is kept, but this build can never load it.
+            text.line(c, host.string(R.string.native_ui_saves_unsupported), 270f, 66f, 590f, text.paint(20f))
+            return ShellRow(dimmed(bitmap), 0, 0, 0f, 960f, 90f, selectable = false)
+        }
         text.line(c, "${date(slot.timestampMillis)}  ·  ${host.formatSize(slot.sizeBytes)}", 270f, 66f, 590f, text.paint(20f))
         return ShellRow(bitmap, TrophyCollectionApp.ROW_PLATE, TrophyCollectionApp.ROW_GLOW, 0f, 960f, 90f)
+    }
+
+    private fun dimmed(source: Bitmap): Bitmap {
+        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(source, 0f, 0f, Paint().apply { alpha = 110 })
+        source.recycle()
+        return out
     }
 
     private fun messageRow(text: PafText, message: String): ShellRow {

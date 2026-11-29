@@ -93,23 +93,35 @@ static bool is_small_linear_writeback_surface(const ColorSurfaceCacheInfo &surfa
         && surface.original_height <= small_surface_limit;
 }
 
+static bool surface_sync_needs_u4u4u4u4_repack(SceGxmColorBaseFormat format, vk::Format host_format) {
+    return format == SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4
+        && (host_format == vk::Format::eR8G8B8A8Unorm
+            || host_format == vk::Format::eR8G8B8A8Srgb);
+}
+
 static bool surface_sync_needs_u4u4u4u4_repack(const ColorSurfaceCacheInfo &surface) {
-    return surface.format == SCE_GXM_COLOR_BASE_FORMAT_U4U4U4U4
-        && (surface.texture.format == vk::Format::eR8G8B8A8Unorm
-            || surface.texture.format == vk::Format::eR8G8B8A8Srgb);
+    return surface_sync_needs_u4u4u4u4_repack(surface.format, surface.texture.format);
+}
+
+static bool surface_sync_needs_f10_repack(SceGxmColorBaseFormat format, vk::Format host_format) {
+    return format == SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10 && host_format == vk::Format::eR16G16B16A16Sfloat;
 }
 
 static bool surface_sync_needs_f10_repack(const ColorSurfaceCacheInfo &surface) {
-    return surface.format == SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10 && surface.texture.format == vk::Format::eR16G16B16A16Sfloat;
+    return surface_sync_needs_f10_repack(surface.format, surface.texture.format);
+}
+
+static bool surface_sync_needs_se5_repack(SceGxmColorBaseFormat format, vk::Format host_format) {
+    return format == SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9 && host_format == vk::Format::eR16G16B16A16Sfloat;
 }
 
 static bool surface_sync_needs_se5_repack(const ColorSurfaceCacheInfo &surface) {
-    return surface.format == SCE_GXM_COLOR_BASE_FORMAT_SE5M9M9M9 && surface.texture.format == vk::Format::eR16G16B16A16Sfloat;
+    return surface_sync_needs_se5_repack(surface.format, surface.texture.format);
 }
 
 // host format != guest layout for the fallback formats of the colour format model (P7), see colourmodel::Repack
-static colourmodel::Repack surface_fallback_repack(const ColorSurfaceCacheInfo &surface) {
-    const colourmodel::Repack r = colourmodel::repack_for(surface.format, surface.texture.format);
+static colourmodel::Repack surface_fallback_repack(SceGxmColorBaseFormat format, vk::Format host_format) {
+    const colourmodel::Repack r = colourmodel::repack_for(format, host_format);
     switch (r) {
     case colourmodel::Repack::None:
     case colourmodel::Repack::U4444_RGBA8:
@@ -121,14 +133,22 @@ static colourmodel::Repack surface_fallback_repack(const ColorSurfaceCacheInfo &
     }
 }
 
+static colourmodel::Repack surface_fallback_repack(const ColorSurfaceCacheInfo &surface) {
+    return surface_fallback_repack(surface.format, surface.texture.format);
+}
+
 static bool surface_sync_needs_cpu_repack(const ColorSurfaceCacheInfo &surface) {
     return surface_sync_needs_f10_repack(surface) || surface_sync_needs_se5_repack(surface)
         || surface_fallback_repack(surface) != colourmodel::Repack::None;
 }
 
 static bool protect_surface(MemState &mem, ColorSurfaceCacheInfo &info) {
+    // A read only has to be trapped while the surface is not yet written back every scene
+    // (a surface whose sync state came from elsewhere, e.g. a save state); once it is, reads
+    // see current bytes and trapping them would only cost a fault per re-arm.
     const bool trap_reads = (info.tiling == SurfaceTiling::Linear
-        && format_support_surface_sync(info.format));
+        && format_support_surface_sync(info.format))
+        && !(info.need_surface_sync && *info.need_surface_sync);
 
     // Every surface, whatever its size, is trapped over the whole page span that covers its bytes
     // (B131: small surfaces used to be untracked and big ones skipped their first/last partial page).
@@ -189,12 +209,15 @@ bool VKSurfaceCache::arm_guest_trap(MemState &mem, ColorSurfaceCacheInfo &info) 
     // surface's trap also catches reads). A CPU write in the few instructions before add_protect is
     // not trapped; it is only missed if it also hits no later fault, and such a write targets memory
     // the GPU image already superseded.
+    // A surface the GPU writes back every scene changes its bytes without a CPU write, so its hash is
+    // never consulted (judge_trap): skip hashing it on every re-arm.
     info.guest_hash_valid = false;
-    if (info.total_bytes != 0 && info.total_bytes <= surface_policy::verify_hash_limit_bytes
+    const bool gpu_writes_memory = info.need_surface_sync && *info.need_surface_sync;
+    if (!gpu_writes_memory && info.total_bytes != 0 && info.total_bytes <= surface_policy::verify_hash_limit_bytes
         && is_valid_addr_range(mem, info.data.address(), info.data.address() + info.total_bytes)) {
         info.guest_hash = XXH3_64bits(info.data.get(mem), info.total_bytes);
         info.guest_hash_valid = true;
-        info.guest_trap->verify_by_hash.store(!(info.need_surface_sync && *info.need_surface_sync));
+        info.guest_trap->verify_by_hash.store(true);
     }
     return protect_surface(mem, info);
 }
@@ -231,10 +254,6 @@ bool VKSurfaceCache::gpu_writes_guest_range(Address begin, Address end) const {
 
 bool VKSurfaceCache::protect_cached_surface(MemState &mem, ColorSurfaceCacheInfo &info) {
     return arm_guest_trap(mem, info);
-}
-
-ColorSurfaceCacheInfo::~ColorSurfaceCacheInfo() {
-    sws_freeContext(sws_context);
 }
 
 void VKSurfaceCache::destroy_framebuffers(vk::ImageView view) {
@@ -1264,18 +1283,15 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     info_added.content_is_blended = false;
     info_added.reinterpret_view_is_raw = false;
 
-    // we only support surface sync of linear surfaces for now
-    if (!can_mprotect_mapped_memory) {
-        // Without protection, write back every linear surface.
-        *info_added.need_surface_sync = color->surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR;
-    } else {
+    // On the Vita the GPU writes a linear colour surface straight into memory: its bytes are
+    // CPU-visible the moment the scene's notification fires. Every scene on a linear surface
+    // is therefore written back at scene end. A lazy "write back once the CPU first reads it"
+    // scheme cannot be correct: the read trap fires after the GPU finished, so that first read
+    // (a one-shot render target copied by the CPU) would see the stale bytes.
+    *info_added.need_surface_sync = color->surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR;
+    // the trap still catches CPU writes, which invalidate the cached image
+    if (can_mprotect_mapped_memory)
         arm_guest_trap(mem, info_added);
-    }
-    // A first-read trap only requests future writeback. Games that CPU-copy a
-    // one-shot render target need its initial scene written before notification.
-    // Retain protection above so subsequent CPU writes still invalidate the cache.
-    if (state.eager_surface_sync && color->surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR)
-        *info_added.need_surface_sync = true;
 
     // it's not impossible that this surface will be rendered once and only used after, so do not skip any shader on it
     state.pipeline_cache.can_use_deferred_compilation = false;
@@ -2641,7 +2657,7 @@ bool VKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
         state.request_queue.push(CallbackRequest{ new CallbackRequestFunction(std::move(vk_callback)) });
 
         if (returned_info)
-            state.request_queue.push(PostSurfaceSyncRequest{ returned_info });
+            state.request_queue.push(PostSurfaceSyncRequest{ make_post_surface_sync(*returned_info) });
     }
 
     // now push the callback
@@ -2708,7 +2724,7 @@ void VKSurfaceCache::submit_immediate_surface_sync(ColorSurfaceCacheInfo &surfac
 #if ECV_ORACLE
             ecv::oracle::fcap::note_memory_write(returned_info->data.address(), returned_info->total_bytes, true);
 #endif
-            perform_post_surface_sync(*mem, returned_info);
+            perform_post_surface_sync(*mem, make_post_surface_sync(*returned_info));
             surface_sync_internal_write = false;
         }
         return;
@@ -2730,7 +2746,7 @@ void VKSurfaceCache::submit_immediate_surface_sync(ColorSurfaceCacheInfo &surfac
     state.request_queue.push(CallbackRequest{ new CallbackRequestFunction(std::move(vk_callback)) });
 
     if (returned_info) {
-        state.request_queue.push(PostSurfaceSyncRequest{ returned_info });
+        state.request_queue.push(PostSurfaceSyncRequest{ make_post_surface_sync(*returned_info) });
     }
 }
 
@@ -2866,8 +2882,9 @@ ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync() {
         }
     }
 
+    // guest write-backs are bounded by the render-target extent the surface was rendered with
     bool rt_clamped = false;
-    if (state.surface_sync_clamp_rt && !sync_from_raw && !needs_copy_buffer
+    if (!sync_from_raw && !needs_copy_buffer
         && last_written_surface->rendered_w > 0 && last_written_surface->rendered_h > 0
         && (last_written_surface->rendered_w < last_written_surface->original_width || last_written_surface->rendered_h < last_written_surface->original_height)) {
         const int32_t lim_x1 = static_cast<int32_t>(last_written_surface->rendered_w);
@@ -2884,7 +2901,7 @@ ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync() {
         }
     }
     bool skip_writeback = false;
-    if (state.surface_sync_clamp_rt && !sync_from_raw && !needs_copy_buffer) {
+    if (!sync_from_raw && !needs_copy_buffer) {
         const ColorSurfaceCacheInfo &ws = *last_written_surface;
         if (ws.written_x1 <= ws.written_x0 || ws.written_y1 <= ws.written_y0) {
             // nothing was ever drawn into it: the GPU changed no memory, there is nothing to write back
@@ -3096,14 +3113,14 @@ static void swizzle_text_T_4(T *pixels, uint32_t nb_pixel) {
 }
 
 template <typename T>
-static void swizzle_text_T(T *pixels, uint32_t nb_pixel, ColorSurfaceCacheInfo *surface) {
+static void swizzle_text_T(T *pixels, uint32_t nb_pixel, const PostSurfaceSync &job) {
     // there can only be 2 or 4 component textures here
-    if (vk::componentCount(surface->texture.format) == 2) {
+    if (vk::componentCount(job.host_format) == 2) {
         swizzle_text_T_2<T>(pixels, nb_pixel);
     } else {
         // find the swizzle
         // swizzles are inversed
-        switch (surface->swizzle.r) {
+        switch (job.swizzle_r) {
         case vk::ComponentSwizzle::eB:
             // BGRA
             swizzle_text_T_4<T, 0>(pixels, nb_pixel);
@@ -3120,76 +3137,91 @@ static void swizzle_text_T(T *pixels, uint32_t nb_pixel, ColorSurfaceCacheInfo *
     }
 }
 
-void VKSurfaceCache::perform_post_surface_sync(const MemState &mem, ColorSurfaceCacheInfo *surface) {
-    if (surface == nullptr)
+void VKSurfaceCache::perform_post_surface_sync(const MemState &mem, const PostSurfaceSync &job) {
+    if (!job.address || job.stride_bytes == 0)
         return;
 #if ECV_ORACLE
     if (ecv::oracle::gpu::enabled())
-        ecv::oracle::gpu::surf_writeback(surface->data.address(), surface->total_bytes, static_cast<uint32_t>(surface->format),
-            surface->post_sync_x0, surface->post_sync_y0, surface->post_sync_width, surface->post_sync_height);
+        ecv::oracle::gpu::surf_writeback(job.address, job.total_bytes, static_cast<uint32_t>(job.format),
+            job.rect_x0, job.rect_y0, job.rect_width, job.rect_height);
 #endif
 
-    const uint32_t pixel_stride = (surface->stride_bytes * 8) / gxm::bits_per_pixel(surface->format);
-    const uint32_t nb_pixels = pixel_stride * surface->original_height;
-    uint8_t *pixels = surface->data.cast<uint8_t>().get(mem);
+    const uint32_t pixel_stride = (job.stride_bytes * 8) / gxm::bits_per_pixel(job.format);
+    const uint32_t nb_pixels = pixel_stride * job.height;
+    uint8_t *pixels = Ptr<uint8_t>(job.address).get(mem);
+    const uint8_t *readback = static_cast<const uint8_t *>(job.readback);
 
-    if (surface_sync_needs_u4u4u4u4_repack(*surface)) {
-        pack_rgba8_to_r4g4b4a4(pixels, static_cast<const uint8_t *>(surface->copy_buffer->mapped_data), pixel_stride, surface->original_height);
+    const colourmodel::Repack fallback = surface_fallback_repack(job.format, job.host_format);
+    const bool needs_readback = surface_sync_needs_u4u4u4u4_repack(job.format, job.host_format)
+        || surface_sync_needs_f10_repack(job.format, job.host_format) || surface_sync_needs_se5_repack(job.format, job.host_format)
+        || fallback != colourmodel::Repack::None || format_need_additional_memory(job.format);
+    if (needs_readback && readback == nullptr) {
+        LOG_ERROR("Surface write-back at {} has no readback buffer", log_hex(job.address));
         return;
     }
 
-    if (surface_sync_needs_f10_repack(*surface)) {
-        pack_rgba16f_to_u2f10f10f10(pixels, static_cast<const uint8_t *>(surface->copy_buffer->mapped_data), pixel_stride, surface->original_height);
+    if (surface_sync_needs_u4u4u4u4_repack(job.format, job.host_format)) {
+        pack_rgba8_to_r4g4b4a4(pixels, readback, pixel_stride, job.height);
+        return;
+    }
+
+    if (surface_sync_needs_f10_repack(job.format, job.host_format)) {
+        pack_rgba16f_to_u2f10f10f10(pixels, readback, pixel_stride, job.height);
 
         return;
     }
 
-    if (surface_sync_needs_se5_repack(*surface)) {
-        pack_rgba16f_to_se5m9m9m9(pixels, static_cast<const uint8_t *>(surface->copy_buffer->mapped_data), pixel_stride, surface->original_height);
+    if (surface_sync_needs_se5_repack(job.format, job.host_format)) {
+        pack_rgba16f_to_se5m9m9m9(pixels, readback, pixel_stride, job.height);
         return;
     }
 
-    if (const colourmodel::Repack fallback = surface_fallback_repack(*surface); fallback != colourmodel::Repack::None) {
-        const uint32_t guest_bpp = gxm::bits_per_pixel(surface->format) / 8;
-        if (colourmodel::host_to_guest_extra(fallback, pixels, static_cast<const uint8_t *>(surface->copy_buffer->mapped_data), pixel_stride * surface->original_height, guest_bpp)) {
+    if (fallback != colourmodel::Repack::None) {
+        const uint32_t guest_bpp = gxm::bits_per_pixel(job.format) / 8;
+        if (colourmodel::host_to_guest_extra(fallback, pixels, readback, pixel_stride * job.height, guest_bpp)) {
             // component swizzles of the plain component formats are applied on the guest data after the repack
             // (only two and four component surfaces have a component swizzle to apply)
-            const uint32_t host_components = vk::componentCount(surface->texture.format);
-            const bool identity = surface->swizzle.r == vk::ComponentSwizzle::eR || (host_components != 2 && host_components != 4);
+            const uint32_t host_components = vk::componentCount(job.host_format);
+            const bool identity = job.swizzle_r == vk::ComponentSwizzle::eR || (host_components != 2 && host_components != 4);
             if (!identity && (fallback == colourmodel::Repack::Unorm16_F32 || fallback == colourmodel::Repack::Snorm16_F32))
-                swizzle_text_T<uint16_t>(reinterpret_cast<uint16_t *>(pixels), nb_pixels, surface);
+                swizzle_text_T<uint16_t>(reinterpret_cast<uint16_t *>(pixels), nb_pixels, job);
             else if (!identity && fallback == colourmodel::Repack::Snorm8_F16)
-                swizzle_text_T<uint8_t>(pixels, nb_pixels, surface);
+                swizzle_text_T<uint8_t>(pixels, nb_pixels, job);
             else if (!identity && fallback == colourmodel::Repack::F32_F16)
-                swizzle_text_T<uint32_t>(reinterpret_cast<uint32_t *>(pixels), nb_pixels, surface);
+                swizzle_text_T<uint32_t>(reinterpret_cast<uint32_t *>(pixels), nb_pixels, job);
         }
         return;
     }
 
-    if (format_need_additional_memory(surface->format)) {
-        // special case, use a custom function
-        const bool is_swizzle_identity = surface->swizzle.r == vk::ComponentSwizzle::eR;
-        if (!surface->sws_context) {
-            const AVPixelFormat dst_fmt = is_swizzle_identity ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_BGR24;
-            surface->sws_context = sws_getContext(surface->original_width, surface->original_height, AV_PIX_FMT_RGB0, surface->original_width, surface->original_height, dst_fmt, 0, nullptr, nullptr, nullptr);
-            assert(surface->sws_context != NULL);
-        }
+    if (format_need_additional_memory(job.format)) {
+        // special case, use a custom function. The converter is owned by the converting thread (the wait thread,
+        // or the render thread for a synchronous write-back) and rebuilt only when the surface layout changes.
+        struct SwsHolder {
+            SwsContext *context = nullptr;
+            ~SwsHolder() { sws_freeContext(context); }
+        };
+        thread_local SwsHolder sws;
+        const bool is_swizzle_identity = job.swizzle_r == vk::ComponentSwizzle::eR;
+        const AVPixelFormat dst_fmt = is_swizzle_identity ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_BGR24;
+        sws.context = sws_getCachedContext(sws.context, job.width, job.height, AV_PIX_FMT_RGB0, job.width, job.height, dst_fmt, 0, nullptr, nullptr, nullptr);
+        if (!sws.context)
+            return;
 
         int src_stride = pixel_stride * 4;
         int dst_stride = pixel_stride * 3;
-        sws_scale(surface->sws_context, reinterpret_cast<const uint8_t *const *>(&surface->copy_buffer->mapped_data), &src_stride, 0, surface->original_height, &pixels, &dst_stride);
+        sws_scale(sws.context, &readback, &src_stride, 0, job.height, &pixels, &dst_stride);
         return;
     }
 
-    switch (vk::componentBits(surface->texture.format, 0)) {
+    switch (vk::componentBits(job.host_format, 0)) {
     case 8:
-        swizzle_text_T<uint8_t>(pixels, nb_pixels, surface);
+        swizzle_text_T<uint8_t>(pixels, nb_pixels, job);
         break;
     case 16:
-        swizzle_text_T<uint16_t>(reinterpret_cast<uint16_t *>(pixels), nb_pixels, surface);
+        swizzle_text_T<uint16_t>(reinterpret_cast<uint16_t *>(pixels), nb_pixels, job);
         break;
     case 32:
-        swizzle_text_T<uint32_t>(reinterpret_cast<uint32_t *>(pixels), nb_pixels, surface);
+        swizzle_text_T<uint32_t>(reinterpret_cast<uint32_t *>(pixels), nb_pixels, job);
         break;
     }
 }

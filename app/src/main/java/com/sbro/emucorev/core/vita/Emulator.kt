@@ -1153,10 +1153,7 @@ open class Emulator : SDLActivity(), InputManager.InputDeviceListener {
     external fun applyRuntimeCoreSettings(
         vSync: Boolean,
         stretchDisplayArea: Boolean,
-        disableSurfaceSync: Boolean,
-        fpsHack: Boolean,
         frameLimit: Int,
-        turboMode: Boolean,
         showCompileShaders: Boolean,
         pstvMode: Boolean
     )
@@ -1584,6 +1581,7 @@ open class Emulator : SDLActivity(), InputManager.InputDeviceListener {
             ?: gameId
 
         val session = PlayTimeRepository(this).startSession(gameId, title) ?: return
+        AppPreferences(this).markGameLaunched(gameId)
         playTimeSessionId = session.id
         playTimeSessionTitleId = gameId
         playTimeSessionStartedAt = session.startedAt

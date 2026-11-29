@@ -485,7 +485,7 @@ bool write_kernel_base(EmuEnvState &emuenv, BufferWriter &buffer) {
 
     buffer.i32(kernel.peek_next_uid());
     buffer.u32(emuenv.main_thread_id);
-    buffer.boolean(kernel.accurate_thread_scheduling);
+    buffer.boolean(true); // format slot of the removed scheduling option: guest scheduling is always on
     buffer.u32(kernel.tls_address.address());
     buffer.u32(kernel.tls_psize);
     buffer.u32(kernel.tls_msize);
@@ -589,7 +589,6 @@ bool read_kernel_base(EmuEnvState &emuenv, const KernelBaseSnapshot &snapshot, s
     kernel.tls_address = Ptr<const void>(snapshot.tls_address);
     kernel.tls_psize = snapshot.tls_psize;
     kernel.tls_msize = snapshot.tls_msize;
-    kernel.accurate_thread_scheduling = snapshot.accurate_scheduling;
     kernel.start_tick = snapshot.start_tick;
     kernel.base_tick = { snapshot.base_tick };
     kernel.process_param = Ptr<SceProcessParam>(snapshot.process_param);
@@ -1883,6 +1882,9 @@ Result save_state(EmuEnvState &emuenv, const fs::path &path, const std::string &
         result.error = error;
         return result;
     }
+    // gpu_data now carries the render-target and surface images; drop the captured copies (B156).
+    gpu_snapshot.targets = {};
+    gpu_snapshot.surfaces = {};
 
     Writer writer;
     if (!writer.open(path, error)) {
@@ -2565,14 +2567,12 @@ Result prepare_launch_gpu_config(EmuEnvState &emuenv, const fs::path &path) {
         || !std::isfinite(snapshot.resolution) || snapshot.resolution <= 0 || snapshot.resolution > 16)
         return fail(Status::InvalidFile, "invalid saved GPU configuration");
 
-    static constexpr const char *mapping_names[] = {
-        "disabled", "double-buffer", "external-host", "page-table", "native-buffer"
-    };
     auto current = emuenv.cfg.current_config;
     if (current.backend_renderer != "Vulkan")
         LOG_WARN("[savestate] launch with a save state forces Vulkan over the configured backend '{}' (B149)", current.backend_renderer);
     current.backend_renderer = "Vulkan";
-    current.memory_mapping = mapping_names[snapshot.mapping_method];
+    // the renderer uses the recorded mapping method when the driver offers it (gpu_caps.h choose_mapping_method)
+    current.memory_mapping_override = static_cast<int>(snapshot.mapping_method);
     current.resolution_multiplier = snapshot.resolution;
     emuenv.cfg.current_config = std::move(current);
     emuenv.backend_renderer = renderer::Backend::Vulkan;

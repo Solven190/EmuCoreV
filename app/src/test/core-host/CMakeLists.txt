@@ -42,11 +42,14 @@ add_executable(core_host_tests
     fragment_output_tests.cpp
     surface_policy_tests.cpp
     texture_policy_tests.cpp
+    texture_memory_tests.cpp
     camera_mic_tests.cpp
     shader_cache_file_tests.cpp
     session_lifecycle_tests.cpp
     pacing_tests.cpp
-    profile_overrides_tests.cpp)
+    profile_overrides_tests.cpp
+    guest_scheduler_tests.cpp
+    netctl_model_tests.cpp)
 # xxhash.c is compiled in; shader_cache_file.h only needs its declarations
 target_sources(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash/xxhash.c")
 target_include_directories(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash")
@@ -164,7 +167,9 @@ target_link_options(savestate_host_tests PRIVATE -static -Wl,/force:unresolved)
 # Build and run with run-core-host-tests.ps1 -Target surface_codec_host_tests.
 add_executable(surface_codec_host_tests EXCLUDE_FROM_ALL
     surface_codec_compat_tests.cpp
-    "${RENDERER_SRC}/vulkan/surface_cache_snapshot_codec.cpp" "${CORE_ROOT}/vkutil/src/image_snapshot.cpp")
+    post_surface_sync_tests.cpp # B165: queued surface write-backs do not reference the surface slot
+    "${RENDERER_SRC}/vulkan/surface_cache_snapshot_codec.cpp" "${CORE_ROOT}/vkutil/src/image_snapshot.cpp"
+    "${CORE_ROOT}/vkutil/src/objects.cpp")
 target_include_directories(surface_codec_host_tests PRIVATE ${SS_INCLUDES})
 target_compile_definitions(surface_codec_host_tests PRIVATE ${SS_DEFINES})
 set_target_properties(surface_codec_host_tests PROPERTIES CXX_STANDARD 23)

@@ -70,6 +70,8 @@ struct VKState : public renderer::State {
     vk::Instance instance;
     vk::Device device;
     bool support_device_fault = false;
+    // VK_EXT_memory_budget enabled and VMA created with it: live heap budget/usage (texture cache budget, texture_memory.h)
+    bool support_memory_budget = false;
     // capability layer + the path table chosen from it at device creation (gpu_caps.h)
     GpuCaps gpu_caps;
     Strategy gpu_strategy;
@@ -188,9 +190,6 @@ struct VKState : public renderer::State {
     // support for the VK_KHR_uniform_buffer_standard_layout extension, needed for memory mapping and texture viewport
     bool support_standard_layout = false;
     bool support_rasterized_order_access = false;
-    // bound guest write-backs to the render-target extent the surface was rendered with
-    bool surface_sync_clamp_rt = true;
-    bool eager_surface_sync = false;
     LinuxSurfaceType linux_surface_type = LinuxSurfaceType::Unknown;
 
 #ifdef __ANDROID__
@@ -235,10 +234,6 @@ struct VKState : public renderer::State {
     std::tuple<vk::Buffer, uint32_t> get_matching_mapping(const Ptr<void> address);
     // return the GPU buffer device address matching this one
     uint64_t get_matching_device_address(const Address address);
-#ifdef __ANDROID__
-    bool support_custom_drivers() override;
-    void set_turbo_mode(bool set) override;
-#endif
     std::string_view get_gpu_name() override;
     uint32_t get_gpu_version() override;
 

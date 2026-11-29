@@ -70,6 +70,10 @@
 
 #include <gdbstub/functions.h>
 
+#if ECV_ORACLE
+#include <ecv_lab_input.h> // oracle: lab input also drives the host overlays (common dialogs), debug builds only
+#endif
+
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_gamepad.h>
 
@@ -153,6 +157,12 @@ static overlay::button_states poll_overlay_input(EmuEnvState &emuenv) {
             axes[3] += sdl_axis_to_float(SDL_GetGamepadAxis(gp, static_cast<SDL_GamepadAxis>(axis_binds[3])), mult);
         }
     }
+
+#if ECV_ORACLE
+    // While an overlay (common dialog, pause menu) owns the pad, guest sceCtrl reads return neutral data and never reach the
+    // lab hook in ctrl.cpp, so the lab commands are merged here too, like a physical pad.
+    ecv::oracle::lab_input::apply_ctrl(true, buttons, axes);
+#endif
 
     auto set = [&](uint32_t mask, overlay::pad_button btn) {
         if (buttons & mask)
@@ -246,20 +256,11 @@ static Config::CurrentConfig get_runtime_current_config_after_save(
         case config::RestartRequiredSetting::ResolutionMultiplier:
             runtime_current.resolution_multiplier = previous_current.resolution_multiplier;
             break;
-        case config::RestartRequiredSetting::MemoryMapping:
-            runtime_current.memory_mapping = previous_current.memory_mapping;
-            break;
         case config::RestartRequiredSetting::AudioBackend:
             runtime_current.audio_backend = previous_current.audio_backend;
             break;
         case config::RestartRequiredSetting::ValidationLayer:
             runtime_current.validation_layer = previous_current.validation_layer;
-            break;
-        case config::RestartRequiredSetting::AccurateThreadScheduling:
-            runtime_current.accurate_thread_scheduling = previous_current.accurate_thread_scheduling;
-            break;
-        case config::RestartRequiredSetting::EagerSurfaceSync:
-            runtime_current.eager_surface_sync = previous_current.eager_surface_sync;
             break;
         }
     }
@@ -669,18 +670,12 @@ void apply_renderer_config(EmuEnvState &emuenv) {
     r.res_multiplier = cc.resolution_multiplier;
     r.msaa_samples_override = cc.msaa_samples_override;
     r.set_vsync_state(cc.v_sync);
-    r.set_surface_sync_state(cc.disable_surface_sync);
     r.set_screen_filter(cc.screen_filter);
     r.set_anisotropic_filtering(cc.anisotropic_filtering);
     r.set_stretch_display(cc.stretch_the_display_area);
     r.stretch_hd_pixel_perfect(cc.fullscreen_hd_res_pixel_perfect);
     r.set_async_compilation(cc.async_pipeline_compilation);
     r.get_texture_cache()->set_replacement_state(cc.import_textures, cc.export_textures, cc.export_as_png);
-#ifdef __ANDROID__
-    if (r.support_custom_drivers())
-        r.set_turbo_mode(emuenv.cfg.turbo_mode);
-#endif
-    emuenv.display.fps_hack = cc.fps_hack;
 
     if (!emuenv.overlay_manager)
         emuenv.overlay_manager = std::make_unique<overlay::display_manager>();
@@ -715,6 +710,15 @@ void apply_renderer_config(EmuEnvState &emuenv) {
             state.x = mouse.x.load(std::memory_order_relaxed);
             state.y = mouse.y.load(std::memory_order_relaxed);
             state.pressed = mouse.pressed.load(std::memory_order_relaxed);
+#if ECV_ORACLE
+            // Lab front-touch contact (report coordinates 1920x1088) as the overlay's 960x544 pointer.
+            ecv::oracle::lab_input::TouchPointOut lab_point{};
+            if (!state.pressed && ecv::oracle::lab_input::touch_points(0, &lab_point, 1) != 0) {
+                state.x = lab_point.x * (960.f / 1920.f);
+                state.y = lab_point.y * (544.f / 1088.f);
+                state.pressed = true;
+            }
+#endif
             return state;
         });
 
@@ -764,18 +768,12 @@ void apply_runtime_settings(EmuEnvState &emuenv) {
 
     auto &r = *emuenv.renderer;
     r.set_vsync_state(cc.v_sync);
-    r.set_surface_sync_state(cc.disable_surface_sync);
     r.set_screen_filter(cc.screen_filter);
     r.set_anisotropic_filtering(cc.anisotropic_filtering);
     r.set_stretch_display(cc.stretch_the_display_area);
     r.stretch_hd_pixel_perfect(cc.fullscreen_hd_res_pixel_perfect);
     r.set_async_compilation(cc.async_pipeline_compilation);
     r.get_texture_cache()->set_replacement_state(cc.import_textures, cc.export_textures, cc.export_as_png);
-#ifdef __ANDROID__
-    if (r.support_custom_drivers())
-        r.set_turbo_mode(emuenv.cfg.turbo_mode);
-#endif
-    emuenv.display.fps_hack = cc.fps_hack;
     r.sys_date_format = cc.sys_date_format;
     r.sys_lang = cc.sys_lang;
     r.sys_button = cc.sys_button;
