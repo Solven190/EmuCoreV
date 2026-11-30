@@ -962,6 +962,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
 #ifndef NDEBUG
             vkutil::sync::config().observe_samples |= std::getenv("ECV_SYNC_OBSERVE") != nullptr || vkutil::sync::config().log_hazards;
 #endif
+            gpu_forced = forced;
             gpu_strategy = choose_strategy(gpu_caps, forced);
             // apply the table: the existing renderer paths follow the strategy instead of their own ad-hoc probes
             // ROAA stays on for the dynamic path too (it makes the pipeline blend state coherent); only the input-attachment / copy rungs turn it off
@@ -1255,13 +1256,89 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
     return true;
 }
 
+// B168: the dynamic-rendering road (local-read fetch) is taken only when the start-up self-test proves its framebuffer fetch on this driver,
+// driven exactly as the renderer drives it (gpu_caps_selftest.h, dynamic_rendering). Anything but a pass (wrong reads, the reference path
+// disagreeing, the test not running) re-chooses the strategy without dynamic rendering: the VkRenderPass road with its own measured
+// rungs (select_fbfetch_split). Runs before anything is built for the render path (msaa::init, pipeline_cache.init). Cached per driver
+// build next to the B025 result. Never a vendor/device-name decision.
+static void verify_local_read_road(VKState &s) {
+    namespace st = renderer::vulkan::selftest;
+    constexpr int test_version = 2; // bump when the test or its shaders change
+    fs::path flag_dir = s.vita_fs_path;
+    if (!flag_dir.has_filename())
+        flag_dir = flag_dir.parent_path();
+    flag_dir = flag_dir.parent_path();
+    const auto &props = s.physical_device_properties;
+    std::string driver_info;
+    try {
+        const auto chain = s.physical_device.getProperties2KHR<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDriverProperties>();
+        const auto &driver = chain.get<vk::PhysicalDeviceDriverProperties>();
+        driver_info = std::string(driver.driverName.data()) + "/" + driver.driverInfo.data();
+    } catch (...) {
+    }
+    const std::string key = fmt::format("v{}|{}|{:x}:{:x}|{}|{}|roaa={}|ds={}", test_version, props.deviceName.data(), props.vendorID, props.deviceID, props.driverVersion,
+        driver_info, s.support_rasterized_order_access ? 1 : 0, vk::to_string(s.deep_stencil_use));
+    const fs::path cache_path = flag_dir / "fbfetch-localread-selftest.cache";
+
+    st::Result result = st::Result::NotRun;
+    st::FbFetchReport report;
+    const char *source = "selftest";
+    try {
+        std::ifstream in(cache_path.string());
+        std::string cached_key, cached_result;
+        if (in && std::getline(in, cached_key) && std::getline(in, cached_result) && cached_key == key) {
+            result = cached_result == "pass" ? st::Result::Pass : (cached_result == "fail" ? st::Result::Fail : st::Result::NotRun);
+            source = "cache";
+        }
+    } catch (...) {
+    }
+    if (std::string_view(source) != "cache") {
+        if (!s.features.preserve_f16_nan_as_u16) {
+            report.note = "no raw attachment on this device: real pass differs, test not run";
+        } else {
+            st::FbFetchInput in{};
+            in.device = s.device;
+            in.physical_device = s.physical_device;
+            in.queue = s.general_queue;
+            in.queue_family = s.general_family_index;
+            in.dynamic_rendering = true;
+            in.depth_stencil_format = s.deep_stencil_use;
+            in.rasterization_order_access = s.support_rasterized_order_access; // the dynamic road keeps the ROAA pipeline flag (init)
+            report = st::run_fbfetch_selftest(in);
+            result = report.result;
+        }
+        try {
+            std::ofstream out(cache_path.string(), std::ios::trunc);
+            out << key << "\n" << st::to_string(result) << "\n";
+        } catch (...) {
+        }
+    }
+    LOG_WARN("Local-read framebuffer-fetch self-test (dynamic rendering road): {} (source {}); mismatch in-pass raw {:.5f} float {:.5f} rgba8 {:.5f} one-draw batch {:.5f} split {:.5f}, {:.0f} ms {}",
+        st::to_string(result), source, report.mismatch_inplace_raw, report.mismatch_inplace_float, report.mismatch_inplace_rgba8, report.mismatch_batch, report.mismatch_split, report.ms, report.note);
+    if (result == st::Result::Pass)
+        return;
+    // the device keeps the dynamic rendering extensions enabled (unused); render pass 2 / depth-stencil resolve were not removed on this road
+    ForcedPaths forced = s.gpu_forced;
+    forced.render_pass = true;
+    Strategy next = choose_strategy(s.gpu_caps, forced);
+    // interlock is a device feature that was not enabled for the dynamic road: the VkRenderPass rungs stand without it
+    next.use_shader_interlock = false;
+    s.gpu_strategy = next;
+    s.use_dynamic_rendering = false;
+    s.support_rasterized_order_access = s.gpu_caps.roaa_color && next.fbfetch != FbFetchPath::InputAttachmentBarrier && next.fbfetch != FbFetchPath::CopySnapshot;
+    s.use_copy_snapshot = next.fbfetch == FbFetchPath::CopySnapshot;
+    LOG_WARN("GPU paths after the local-read self-test: {}", describe(s.gpu_caps, s.gpu_strategy));
+    publish_paths_line(describe(s.gpu_caps, s.gpu_strategy));
+}
+
 // Decides features.split_fbfetch_between_draws (B025). The subpass-input fetch path is run once on the real driver (gpu_caps_selftest.h): two
 // consecutive fetching draws in one render pass instance against a CPU model. Pass = the split is not needed (it costs a store+load per
 // draw, Mali: Rayman 60 -> 31 fps); Fail or "could not run" = split (always correct). The result is cached per driver build in
 // <files dir>/fbfetch-selftest.cache so the test runs once per driver update. Never a vendor/device-name decision.
 static void select_fbfetch_split(VKState &s) {
     namespace st = renderer::vulkan::selftest;
-    constexpr int test_version = 2; // bump when the test or its shaders change
+    constexpr int test_version = 4; // bump when the test or its shaders change (3: the cache also keeps the one-draw order verdict; 4: the
+    // result line is the draw-to-draw verdict alone, the one-draw order verdict decides the per-primitive serialisation)
     fs::path flag_dir = s.vita_fs_path;
     if (!flag_dir.has_filename())
         flag_dir = flag_dir.parent_path();
@@ -1283,6 +1360,7 @@ static void select_fbfetch_split(VKState &s) {
     st::FbFetchReport report;
     const char *source = "selftest";
     bool decided = false;
+    bool order_broken = false; // the one-draw run (overlapping primitives inside a draw) disagreed with the model
 #if ECV_ORACLE
     if (fs::exists(flag_dir / "dbg-no-fbsplit")) {
         result = st::Result::Pass;
@@ -1297,12 +1375,13 @@ static void select_fbfetch_split(VKState &s) {
     if (!decided) {
         try {
             std::ifstream in(cache_path.string());
-            std::string cached_key, cached_result;
-            if (in && std::getline(in, cached_key) && std::getline(in, cached_result) && cached_key == key) {
+            std::string cached_key, cached_result, cached_order;
+            if (in && std::getline(in, cached_key) && std::getline(in, cached_result) && std::getline(in, cached_order) && cached_key == key) {
                 result = cached_result == "pass" ? st::Result::Pass : (cached_result == "fail" ? st::Result::Fail : st::Result::NotRun);
                 if (result != st::Result::NotRun) {
                     source = "cache";
                     decided = true;
+                    order_broken = cached_order == "order=broken";
                 }
             }
         } catch (...) {
@@ -1322,16 +1401,46 @@ static void select_fbfetch_split(VKState &s) {
             in.rasterization_order_access = s.pipeline_cache.uses_coherent_framebuffer_fetch();
             report = st::run_fbfetch_selftest(in);
             result = report.result;
+            order_broken = result == st::Result::Fail && report.mismatch_batch > 0.0005;
+            // the split only repairs consecutive draws: the result that decides it is the draw-to-draw runs alone (the one-draw run is
+            // order_broken, handled by the per-primitive serialisation below)
+            if (result == st::Result::Fail && report.mismatch_inplace_raw <= 0.0005 && report.mismatch_inplace_float <= 0.0005)
+                result = st::Result::Pass;
             if (result != st::Result::NotRun) {
                 try {
                     std::ofstream out(cache_path.string(), std::ios::trunc);
-                    out << key << "\n" << st::to_string(result) << "\n";
+                    out << key << "\n" << st::to_string(result) << "\n" << (order_broken ? "order=broken" : "order=ok") << "\n";
                 } catch (...) {
                 }
             }
         }
     }
+    // ROAA is only worth its flags for the order of overlapping primitives inside one draw (a split fixes consecutive draws on any rung). A
+    // ROAA road that gets that order wrong on this driver is not used: the passes are rebuilt without ROAA and the input-attachment rung is
+    // measured instead. Same rule as EmuCoreX's failed overlap probe (Adreno 8xx proprietary: stale ROAA reads above basic blending).
+    if (order_broken && s.pipeline_cache.uses_coherent_framebuffer_fetch() && !s.use_dynamic_rendering) {
+        LOG_WARN("fbfetch: ROAA self-test gets overlapping primitives inside one draw wrong (batch mismatch {:.5f}, source {}): dropping ROAA for the input-attachment rung",
+            report.mismatch_batch, source);
+        s.pipeline_cache.drop_coherent_framebuffer_fetch();
+        s.support_rasterized_order_access = false;
+        s.gpu_strategy.fbfetch = FbFetchPath::InputAttachmentBarrier;
+        publish_paths_line(describe(s.gpu_caps, s.gpu_strategy));
+        select_fbfetch_split(s); // the key now says roaa=0: the input-attachment rung gets its own measurement
+        return;
+    }
     s.features.split_fbfetch_between_draws = result != st::Result::Pass;
+    // Overlapping primitives inside ONE fetching draw: without ROAA nothing orders their destination reads (Vulkan leaves it undefined; the Vita
+    // reads the latest value). Where the one-draw run disagreed with the model, every fetching draw is issued one primitive at a time with the
+    // in-pass self-dependency between them (scene.cpp draw), the barrier the draw-to-draw runs proved. The dynamic road only stands after its
+    // own local-read test passed, which includes the one-draw run.
+    s.features.serialize_fbfetch_primitives = order_broken && !s.use_dynamic_rendering && !s.features.split_fbfetch_between_draws;
+    if (order_broken && s.features.split_fbfetch_between_draws)
+        LOG_WARN("fbfetch: overlapping primitives inside one draw stay unordered: the in-pass self-dependency is not coherent on this driver either (split rung)");
+#ifndef NDEBUG
+    // host replay / lab A/B (debug builds only): act as a driver whose one-draw run failed (lavapipe orders overlapping primitives, the Adreno 750 does not)
+    if (std::getenv("ECV_DBG_FBFETCH_UNORDERED") || fs::exists(flag_dir / "dbg-fbfetch-unordered"))
+        s.features.serialize_fbfetch_primitives = true;
+#endif
     // the split reference path itself disagrees with the CPU model: neither the in-pass fetch nor a split instance can be trusted on this driver,
     // the last rung of the fbfetch ladder reads a snapshot copy of the attachment instead
     if (!decided && result == st::Result::NotRun && report.mismatch_split > 0.0005 && !s.use_dynamic_rendering && !s.use_copy_snapshot) {
@@ -1340,11 +1449,11 @@ static void select_fbfetch_split(VKState &s) {
         publish_paths_line(describe(s.gpu_caps, s.gpu_strategy));
         LOG_WARN("fbfetch: self-test reference path disagrees with the model (mismatch_split {:.5f}): switching to the copy-snapshot rung", report.mismatch_split);
     }
-    LOG_INFO("Framebuffer-fetch self-test: {} (source {}), split between consecutive fetching draws = {}; mismatch in-pass raw {:.5f} float {:.5f} one-draw batch {:.5f} split {:.5f}, {:.0f} ms {}",
-        st::to_string(result), source, s.features.split_fbfetch_between_draws, report.mismatch_inplace_raw, report.mismatch_inplace_float, report.mismatch_batch, report.mismatch_split, report.ms, report.note);
+    LOG_WARN("Framebuffer-fetch self-test: {} (source {}), split between consecutive fetching draws = {}, primitives of one draw serialised = {}; mismatch in-pass raw {:.5f} float {:.5f} one-draw batch {:.5f} split {:.5f}, {:.0f} ms {}",
+        st::to_string(result), source, s.features.split_fbfetch_between_draws, s.features.serialize_fbfetch_primitives, report.mismatch_inplace_raw, report.mismatch_inplace_float, report.mismatch_batch, report.mismatch_split, report.ms, report.note);
 #if ECV_ORACLE && defined(__ANDROID__)
-    __android_log_print(ANDROID_LOG_INFO, "ECVLAB", "paths fbfetch=%s fbfetch_split=%d selftest=%s source=%s mismatch_raw=%.5f mismatch_float=%.5f mismatch_batch=%.5f mismatch_split=%.5f ms=%.0f", s.pipeline_cache.uses_coherent_framebuffer_fetch() ? "roaa" : "input-attachment",
-        s.features.split_fbfetch_between_draws ? 1 : 0, st::to_string(result), source, report.mismatch_inplace_raw, report.mismatch_inplace_float, report.mismatch_batch, report.mismatch_split, report.ms);
+    __android_log_print(ANDROID_LOG_INFO, "ECVLAB", "paths fbfetch=%s fbfetch_split=%d fbfetch_serial=%d selftest=%s source=%s mismatch_raw=%.5f mismatch_float=%.5f mismatch_batch=%.5f mismatch_split=%.5f ms=%.0f", s.pipeline_cache.uses_coherent_framebuffer_fetch() ? "roaa" : "input-attachment",
+        s.features.split_fbfetch_between_draws ? 1 : 0, s.features.serialize_fbfetch_primitives ? 1 : 0, st::to_string(result), source, report.mismatch_inplace_raw, report.mismatch_inplace_float, report.mismatch_batch, report.mismatch_split, report.ms);
 #endif
 }
 
@@ -1371,6 +1480,10 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
         // conservative until the start-up self-test (select_fbfetch_split, after pipeline_cache.init) has proven the in-pass fetch coherent
         features.split_fbfetch_between_draws = true;
     }
+
+    // B168: the dynamic-rendering road only after its local-read fetch passed the start-up self-test (falls back to the VkRenderPass road)
+    if (features.direct_fragcolor && use_dynamic_rendering)
+        verify_local_read_road(*this);
 
     // B140: multisampling is usable when the strategy's resolve path, sample rate shading and the subpass-input fetch are all there
     msaa::init(*this);
