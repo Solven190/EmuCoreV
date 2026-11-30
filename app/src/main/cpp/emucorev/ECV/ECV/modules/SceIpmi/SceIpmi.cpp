@@ -23,6 +23,7 @@
 #include <cstring>
 
 #include "modules/module_parent.h"
+#include <modules/background_download.h>
 
 #include <util/tracy.h>
 
@@ -67,6 +68,17 @@ EXPORT(int, _ZN4IPMI6Client13waitEventFlagEjjjPjS1_) {
 }
 
 EXPORT(int, _ZN4IPMI6Client16invokeSyncMethodEjPKNS_8DataInfoEjPiPNS_10BufferInfoEj, Ptr<void> client, uint32_t method, Ptr<uint32_t> input, uint32_t count, Ptr<int> result, Ptr<BufferInfo> output, uint32_t output_count) {
+    // The shell's SceDownload service (system background downloader; PKGj's bgdl.cpp is the client).
+    if (const auto state = emuenv.kernel.obj_store.get_shared<LocalIpmiState>()) {
+        std::string service;
+        {
+            const std::lock_guard lock(state->mutex);
+            if (const auto it = state->services.find(client.address()); it != state->services.end())
+                service = it->second;
+        }
+        if (service == "SceDownload")
+            return bgdl::invoke(emuenv, method, input.address(), count, result.address(), output.address(), output_count);
+    }
 #ifndef NDEBUG
     if (emuenv.io.app_path == "__VITA_NATIVE_TROPHIES__") {
         const auto state = emuenv.kernel.obj_store.get_shared<LocalIpmiState>();
@@ -126,10 +138,11 @@ EXPORT(int, _ZN4IPMI6Client19terminateConnectionEv) {
 }
 
 // IPMI::Client::Config::estimateClientMemorySize()
+// 0xC4: the size the firmware answers for a client (homebrew that creates the shell's SceDownload client
+// checks for exactly this value); the client object only holds its vtable here.
 EXPORT(int, _ZN4IPMI6Client6Config24estimateClientMemorySizeEv) {
     TRACY_FUNC(_ZN4IPMI6Client6Config24estimateClientMemorySizeEv);
-    STUBBED("stubbed");
-    return 0x100;
+    return 0xC4;
 }
 
 // IPMI::Client::create(IPMI::Client**, IPMI::Client::Config const*, void*, void*)
@@ -137,7 +150,7 @@ EXPORT(int, _ZN4IPMI6Client6createEPPS0_PKNS0_6ConfigEPvS6_, Ptr<void> *client, 
     TRACY_FUNC(_ZN4IPMI6Client6createEPPS0_PKNS0_6ConfigEPvS6_, client, config, user_data, client_memory);
     *client_memory.cast<Ptr<void>>().get(emuenv.mem) = get_client_vtable(emuenv.kernel, emuenv.mem);
     *client = client_memory;
-    if (config && emuenv.io.app_path == "__VITA_NATIVE_TROPHIES__") {
+    if (config) {
         const char *name = static_cast<const char *>(config);
         if (const auto state = emuenv.kernel.obj_store.get_shared<LocalIpmiState>()) {
             const std::lock_guard lock(state->mutex);

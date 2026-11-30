@@ -38,6 +38,9 @@
 #if ECV_ORACLE
 #include <ecv_frame_capture.h> // oracle: GXM frame capture (debug builds only)
 #endif
+#if ECV_LAB_PROF
+#include <ecv_prof.h> // lab recorder (debug builds and the host replay only)
+#endif
 
 #include <algorithm>
 #include <limits>
@@ -175,43 +178,46 @@ void VKContext::wait_thread_body(const MemState &mem) {
                        [&](BufferSyncRequest &request) {
                            wait_for_fences();
                            const std::shared_lock<std::shared_mutex> transition_lock(mem.external_transition_mutex);
-                           auto mem_it = state.mapped_memories.lower_bound(request.location);
-                           if (mem_it == state.mapped_memories.end() || request.location < mem_it->first) {
-                               LOG_ERROR("Buffer Sync request at {} is not mapped", log_hex(request.location));
+                           // a row request copies row_count rows of row_bytes; a plain one is a single row of `size` bytes
+                           const bool rows = request.row_stride != 0;
+                           const auto row_span = rows ? surface_sync_rows_span(request.row_stride, request.row_bytes, request.row_count)
+                                                      : std::optional<size_t>{ request.size };
+                           if (!row_span || *row_span != request.size) {
+                               LOG_ERROR("Invalid row layout in Buffer Sync request at {}", log_hex(request.location));
                                return;
                            }
-                           const uint64_t mapping_offset = static_cast<uint64_t>(request.location - mem_it->first);
-                           const uint64_t mapping_size = mem_it->second.size;
-                           const auto row_span = request.row_stride != 0
-                               ? surface_sync_rows_span(request.row_stride, request.row_bytes, request.row_count)
-                               : std::optional<size_t>{};
-                           if (mapping_offset > mapping_size || request.size > mapping_size - mapping_offset ||
-                               (request.row_stride != 0 && (!row_span || *row_span != request.size))) {
-                               LOG_ERROR("Buffer Sync request for {} bytes at {} exceeds its mapping", request.size, log_hex(request.location));
+                           if (state.mapping_method != MappingMethod::DoubleBuffer) {
+                               // zero copy: the GPU wrote guest RAM itself. What the double buffer's forward copy does to the write traps
+                               // (texture cache, surface cache) happens here without the copy: they see an emulator write of the range
+                               renderer::vulkan::surface_sync_internal_write = true;
+#if ECV_ORACLE
+                               ecv::oracle::fcap::note_memory_write(request.location, request.size, true);
+#endif
+                               notify_external_write(this->mem, request.location, request.size);
+                               renderer::vulkan::surface_sync_internal_write = false;
                                return;
                            }
-                           uint8_t *src = reinterpret_cast<uint8_t *>(std::get<vkutil::Buffer>(mem_it->second.buffer_impl).mapped_data);
-                           src += mapping_offset;
-                           uint8_t *dst = reinterpret_cast<uint8_t *>(Ptr<void>(request.location).get(mem));
                            renderer::vulkan::surface_sync_internal_write = true;
 #if ECV_ORACLE
                            ecv::oracle::fcap::note_memory_write(request.location, request.size, true);
 #endif
-                           bool copied = true;
-                           if (request.row_stride != 0) {
-                               copied = copy_surface_sync_rows(dst, request.size, src,
-                                   static_cast<size_t>(mapping_size - mapping_offset), request.row_stride,
-                                   request.row_bytes, request.row_count);
-                           } else {
-                               memcpy(dst, src, request.size);
+                           // each part from the mirror of the mapping that holds it (a surface can span adjacent mappings)
+                           const uint64_t copied = rows
+                               ? state.copy_mirrors_to_guest(mem, request.location, request.row_stride, request.row_bytes, request.row_count)
+                               : state.copy_mirrors_to_guest(mem, request.location, request.size, request.size, 1);
 #if ECV_ORACLE
-                               if (ecv::oracle::gpu::dbg(ecv::oracle::gpu::DBG_UB_CHECK))
-                                   ecv::oracle::gpu::vis_synced(request.location, reinterpret_cast<const uint32_t *>(dst), request.size / 4);
+                           if (!rows && copied == request.size && ecv::oracle::gpu::dbg(ecv::oracle::gpu::DBG_UB_CHECK))
+                               ecv::oracle::gpu::vis_synced(request.location, reinterpret_cast<const uint32_t *>(Ptr<void>(request.location).get(mem)), request.size / 4);
 #endif
-                           }
+#if ECV_ORACLE
+                           // again once the bytes are there: a capture that read the range while this copy ran saw half of it
+                           ecv::oracle::fcap::note_memory_write(request.location, request.size, true);
+#endif
                            renderer::vulkan::surface_sync_internal_write = false;
-                           if (!copied)
-                               LOG_ERROR("Invalid row layout in Buffer Sync request at {}", log_hex(request.location));
+                           const uint64_t expected = rows ? static_cast<uint64_t>(request.row_bytes) * request.row_count : request.size;
+                           if (copied != expected)
+                               LOG_WARN_ONCE("Buffer Sync request at {}: {} of its {} bytes are not in mapped memory", log_hex(request.location),
+                                   expected - copied, expected);
                        },
                        [&](VisibilityResolveRequest &request) {
                            wait_for_fences();
@@ -717,6 +723,12 @@ void VKContext::start_render_pass(bool create_descriptor_set) {
     pass_area = curr_renderpass_info.renderArea;
     pass_ds_clear = ds_clear;
     begin_deferred_pass();
+#if ECV_LAB_PROF
+    if (ecv::oracle::prof::on())
+        ecv::oracle::prof::pass_begin(reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(primary_cmd)),
+            reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(pass_secondary)), scene_pass_starts == 0, record.color_surface.data.address(),
+            record.depth_stencil_surface.depth_data.address());
+#endif
     if (++scene_pass_starts == 2) {
         vkutil::sync::stats().scenes_restarted++;
         if (scene_depth_unbacked)
@@ -849,6 +861,9 @@ void VKContext::emit_pass(bool scene_end) {
     if (instance_draws == 0 && instance_queries == 0 && !inst_depth_overwritten && !inst_stencil_overwritten && inst_pass.depth_load && inst_pass.stencil_load
         && current_color_loaded && !interlock_pass_active && !ms_scene.active) {
         sync::stats().passes_elided++;
+#if ECV_LAB_PROF
+        ecv::oracle::prof::pass_elided();
+#endif
         return;
     }
     const sync::IRect area_rect{ pass_area.offset.x, pass_area.offset.y, pass_area.offset.x + static_cast<int32_t>(pass_area.extent.width),
@@ -959,6 +974,16 @@ void VKContext::emit_pass(bool scene_end) {
             vkutil::aspect_clamped_range(current_ds_image ? current_ds_image->format : vk::Format::eUndefined, vkutil::ds_subresource_range));
         pass_batch.flush(render_cmd);
 
+#if ECV_LAB_PROF
+        if (ecv::oracle::prof::on()) {
+            const bool has_ds = current_ds_image && current_ds_image->image;
+            const bool ds_clears = !interlock_pass_active && !(depth_load && stencil_load);
+            const uint32_t ops = (current_color_loaded ? 0u : 2u) | (1u << 2) | ((ds_clears ? 1u : 0u) << 3) | ((store ? 1u : 0u) << 5) | ((has_ds ? 1u : 0u) << 6)
+                | ((ms_scene.active ? 1u : 0u) << 7) | ((interlock_pass_active ? 1u : 0u) << 8) | ((scene_end ? 1u : 0u) << 9);
+            ecv::oracle::prof::pass_emit_begin(reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(render_cmd)), ops, pass_area.offset.x, pass_area.offset.y,
+                pass_area.extent.width, pass_area.extent.height, 0, 0);
+        }
+#endif
         if (ms_scene.active) {
             msaa::record_render_pass(*this, MsaaInstance{ !scene_end, inst_pass.guest_store, ds_clear, pass_area });
         } else {
@@ -975,6 +1000,9 @@ void VKContext::emit_pass(bool scene_end) {
             render_cmd.executeCommands(pass_secondary);
             render_cmd.endRenderPass();
         }
+#if ECV_LAB_PROF
+        ecv::oracle::prof::pass_emit_end(reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(render_cmd)), instance_draws, 0);
+#endif
 
         // sync tracker: what the pass wrote and what its outgoing dependency made visible
         if (current_color_base_image && current_color_base_image->image)
@@ -1020,7 +1048,14 @@ void VKContext::emit_pass(bool scene_end) {
     const vk::Format ds_format = current_ds_image ? current_ds_image->format : vk::Format::eUndefined;
     const bool ds_has_stencil = vkutil::format_has_stencil(ds_format);
     const bool ds_has_depth = vkutil::format_has_depth(ds_format);
-    prepare(current_ds_image, ds_stages, ds_access, vk::ImageLayout::eDepthStencilAttachmentOptimal, ds_loaded, vkutil::aspect_clamped_range(ds_format, vkutil::ds_subresource_range));
+    // A multisampled instance renders into its own MS depth/stencil and RESOLVES into this image at vkCmdEndRendering. Resolves are writes of the
+    // COLOR_ATTACHMENT_OUTPUT stage with COLOR_ATTACHMENT_WRITE access, also for depth/stencil (Vulkan spec, dynamic rendering resolve operations):
+    // the transition into the attachment layout must make it available to that stage, and the tracked last write must name it so the barrier after
+    // the pass waits for the resolve (sync validation: WRITE_AFTER_WRITE of the resolve vs both layout transitions).
+    const sync::Stage ds_target_stages = ms_scene.active ? ds_stages | sync::S::eColorAttachmentOutput : ds_stages;
+    const sync::Access ds_target_access = ms_scene.active ? ds_access | sync::A::eColorAttachmentWrite : ds_access;
+    prepare(current_ds_image, ds_target_stages, ds_target_access, vk::ImageLayout::eDepthStencilAttachmentOptimal, ds_loaded,
+        vkutil::aspect_clamped_range(ds_format, vkutil::ds_subresource_range));
     batch.flush(render_cmd);
 
     std::array<vk::RenderingAttachmentInfo, 2> colors{};
@@ -1072,6 +1107,17 @@ void VKContext::emit_pass(bool scene_end) {
         .pDepthAttachment = ds_has_depth ? &depth : nullptr,
         .pStencilAttachment = ds_has_stencil ? &stencil : nullptr,
     };
+#if ECV_LAB_PROF
+    if (ecv::oracle::prof::on()) {
+        const auto op_bits = [](vk::AttachmentLoadOp op) { return op == vk::AttachmentLoadOp::eLoad ? 0u : op == vk::AttachmentLoadOp::eClear ? 1u : 2u; };
+        const bool has_ds = ds_has_depth || ds_has_stencil;
+        const uint32_t ops = op_bits(colors[0].loadOp) | ((colors[0].storeOp == vk::AttachmentStoreOp::eStore ? 1u : 0u) << 2)
+            | (op_bits(ds_has_depth ? depth.loadOp : stencil.loadOp) << 3) | ((store ? 1u : 0u) << 5) | ((has_ds ? 1u : 0u) << 6)
+            | ((ms_scene.active ? 1u : 0u) << 7) | ((interlock_pass_active ? 1u : 0u) << 8) | ((scene_end ? 1u : 0u) << 9);
+        ecv::oracle::prof::pass_emit_begin(reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(render_cmd)), ops, pass_area.offset.x, pass_area.offset.y,
+            pass_area.extent.width, pass_area.extent.height, 0, 0);
+    }
+#endif
     if (ms_scene.active) {
         msaa::record_rendering(*this, MsaaInstance{ !scene_end, inst_pass.guest_store, ds_clear, pass_area });
     } else {
@@ -1079,6 +1125,9 @@ void VKContext::emit_pass(bool scene_end) {
         render_cmd.executeCommands(pass_secondary);
         render_cmd.endRenderingKHR();
     }
+#if ECV_LAB_PROF
+    ecv::oracle::prof::pass_emit_end(reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(render_cmd)), instance_draws, 0);
+#endif
 
     const sync::Stage sampled = sync::S::eVertexShader | sync::S::eFragmentShader | sync::S::eTransfer;
     const sync::Access readable = sync::A::eShaderRead | sync::A::eTransferRead | sync::A::eInputAttachmentRead;
@@ -1109,6 +1158,9 @@ void VKContext::stop_render_pass(bool scene_end) {
 #if ECV_ORACLE
     if (ecv::oracle::gpu::enabled())
         ecv::oracle::gpu::rp_end();
+#endif
+#if ECV_LAB_PROF
+    ecv::oracle::prof::pass_secondary_end(reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(pass_secondary)));
 #endif
     pass_secondary.end();
     render_cmd = primary_cmd;
@@ -1176,6 +1228,15 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
     if (state.features.enable_memory_mapping && !state.disable_surface_sync && submit)
         surface_info = state.surface_cache.perform_surface_sync();
 
+    if (state.features.enable_memory_mapping && submit) {
+        // device writes into mapped guest memory (surface write-backs, shader stores, transfers) -> host reads after the fence:
+        // a fence wait alone does not make device writes visible to the host. With the zero-copy mapping the host read is the guest CPU
+        // itself; with the double buffer it is the mirror -> guest forward. A barrier covers everything submitted before it on the queue.
+        vkutil::sync::Batch batch;
+        batch.global(vkutil::sync::S::eAllCommands, vkutil::sync::A::eMemoryWrite, vkutil::sync::S::eHost, vkutil::sync::A::eHostRead);
+        batch.flush(render_cmd);
+    }
+
     prerender_cmd.end();
     render_cmd.end();
 #if ECV_ORACLE
@@ -1225,6 +1286,10 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
 #endif
 
     try {
+#if ECV_LAB_PROF
+        const ecv::oracle::prof::Timer prof_timer(ecv::oracle::prof::C_submit_ns);
+        ecv::oracle::prof::count(ecv::oracle::prof::C_submits);
+#endif
         state.general_queue.submit(submit_info, fence);
     } catch (const vk::DeviceLostError &) {
         state.log_device_fault();
@@ -1238,7 +1303,14 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
 
     if (!state.features.enable_memory_mapping && (!pending_visibility.empty() || !pending_buffer_stores.empty())) {
         // no wait thread without memory mapping: wait for this scene and write the entries and the stored bytes right here
+#if ECV_LAB_PROF
+        const uint64_t prof_wait_t0 = ecv::oracle::prof::on() ? ecv::oracle::prof::now_ns() : 0;
+#endif
         const vk::Result wait_result = state.device.waitForFences(fence, VK_TRUE, std::numeric_limits<uint64_t>::max());
+#if ECV_LAB_PROF
+        if (prof_wait_t0)
+            ecv::oracle::prof::g_ctr[ecv::oracle::prof::C_fence_wait_ns].fetch_add(ecv::oracle::prof::now_ns() - prof_wait_t0, std::memory_order_relaxed);
+#endif
         if (wait_result == vk::Result::eSuccess) {
             for (auto &resolve : pending_visibility)
                 resolve_visibility(mem, *resolve);
@@ -1259,8 +1331,10 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
             state.request_queue.push(VisibilityResolveRequest{ std::move(resolve) });
         pending_visibility.clear();
 
-        if (state.mapping_method == MappingMethod::DoubleBuffer) {
-            // we must sync the two buffers (the transfers recorded since the last submit first, then this scene's surface)
+        {
+            // the guest-memory side of the GPU write-backs, behind this submit's fence (the transfers recorded since the last submit
+            // first, then this scene's surface): the double buffer forwards its mirror to guest RAM, the zero-copy mapping only tells
+            // the write traps (the GPU wrote guest RAM itself)
             for (const BufferSyncRequest &request : pending_buffer_syncs)
                 state.request_queue.push(request);
             pending_buffer_syncs.clear();
@@ -1406,6 +1480,9 @@ void VKContext::check_for_macroblock_change(bool is_draw) {
 #if ECV_ORACLE
     ecv::oracle::gpu::rp_reason("macroblock_change");
 #endif
+#if ECV_LAB_PROF
+            ecv::oracle::prof::pass_reason(ecv::oracle::prof::PR_MACROBLOCK);
+#endif
             SceGxmNotification empty_notification{};
             stop_recording(empty_notification, empty_notification, false);
             start_recording();
@@ -1452,6 +1529,9 @@ void new_frame(VKContext &context) {
 
     // wait on all fences still present to make sure
     if (!frame.rendered_fences.empty()) {
+#if ECV_LAB_PROF
+        const ecv::oracle::prof::Timer prof_timer(ecv::oracle::prof::C_fence_wait_ns);
+#endif
         // wait for the fences, then reset them
 
         if (context.state.features.enable_memory_mapping) {

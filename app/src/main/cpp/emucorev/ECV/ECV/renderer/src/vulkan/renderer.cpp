@@ -36,6 +36,7 @@
 #include <vector>
 
 #include <config/state.h>
+#include <renderer/vulkan/native_buffer.h>
 #include <renderer/vulkan/native_buffer_memory.h>
 #include <emucorev/branding.h>
 #include <display/state.h>
@@ -62,6 +63,9 @@
 #if ECV_ORACLE
 #include <ecv_gpu_trace.h>
 #endif
+#if ECV_LAB_PROF
+#include <ecv_prof.h>
+#endif
 
 #ifdef __APPLE__
 #include <MoltenVK/mvk_vulkan.h>
@@ -79,26 +83,7 @@
 #include <cstdlib>
 #endif
 
-#include <android/hardware_buffer.h>
-
-typedef struct native_handle {
-    int version; /* sizeof(native_handle_t) */
-    int numFds; /* number of file-descriptors at &data[0] */
-    int numInts; /* number of ints at &data[numFds] */
-    DISABLE_CLANG_WARNING_BEGIN("-Wzero-length-array")
-    int data[0]; /* numFds + numInts ints */
-    DISABLE_CLANG_WARNING_END
-} native_handle_t;
-
-typedef const native_handle_t *buffer_handle_t;
-// this function is exported by libandroid.so but not defined in the header
-const native_handle_t *(*_AHardwareBuffer_getNativeHandle)(const AHardwareBuffer *buffer);
-
-// functions defined in hardware_buffer.h that are dynamically load
-decltype(AHardwareBuffer_allocate) *_AHardwareBuffer_allocate;
-decltype(AHardwareBuffer_lock) *_AHardwareBuffer_lock;
-decltype(AHardwareBuffer_unlock) *_AHardwareBuffer_unlock;
-decltype(AHardwareBuffer_release) *_AHardwareBuffer_release;
+#include <sys/system_properties.h>
 #endif
 
 #ifndef NDEBUG
@@ -723,6 +708,20 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             .shaderClipDistance = physical_device_features.shaderClipDistance,
             .shaderInt16 = physical_device_features.shaderInt16,
         };
+#if ECV_LAB_PROF
+        // lab recorder: per pass instance fragment-shader invocations (overdraw). Only when asked for at boot (<files dir>/lab-prof-stats
+        // or ECV_PROF_STATS=1 in the host replay), so a normal debug session runs with exactly the product feature set.
+        bool prof_stats_enabled = false;
+        {
+            fs::path prof_root = vita_fs_path;
+            if (!prof_root.has_filename())
+                prof_root = prof_root.parent_path();
+            if (physical_device_features.pipelineStatisticsQuery && ecv::oracle::prof::want_pipeline_stats(prof_root.parent_path().string().c_str())) {
+                enabled_features.pipelineStatisticsQuery = VK_TRUE;
+                prof_stats_enabled = true;
+            }
+        }
+#endif
 
         // look for optional extensions
         std::vector<const char *> device_extensions = required_device_extensions_for(physical_device_properties);
@@ -995,7 +994,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             });
             vkutil::sync::config().use_sync2 = support_sync2;
             LOG_INFO("GPU paths: {}", describe(gpu_caps, gpu_strategy));
-            publish_paths_line(describe(gpu_caps, gpu_strategy));
+            publish_paths_line(describe(gpu_caps, gpu_strategy) + mapping_paths);
             LOG_INFO("GPU caps: sync2={} timeline={} roaa={} interlock={} dyn_rendering={} local_read={} tile_image={} ds_resolve={} (depth modes 0x{:X}) "
                      "lazy_memory={} msaa_color=0x{:X} msaa_depth=0x{:X} host_coherent={} host_coherent_cached={} max_sets={} input_attachments={}",
                 gpu_caps.sync2, gpu_caps.timeline_semaphore, gpu_caps.roaa_color, gpu_caps.shader_interlock, gpu_caps.dynamic_rendering,
@@ -1118,6 +1117,11 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         }
         VULKAN_HPP_DEFAULT_DISPATCHER.init(device);
         sampler_support = make_sampler_support(physical_device_properties, enabled_features, sampler_device_support);
+#if ECV_LAB_PROF
+        ecv::oracle::prof::gpu_device(reinterpret_cast<uint64_t>(static_cast<VkDevice>(device)),
+            general_family_index < physical_device_queue_families.size() ? physical_device_queue_families[general_family_index].timestampValidBits : 0,
+            physical_device_properties.limits.timestampPeriod, prof_stats_enabled, physical_device_properties.deviceName.data());
+#endif
         if (support_timeline) {
             const vk::SemaphoreTypeCreateInfo type_info{ .semaphoreType = vk::SemaphoreType::eTimeline, .initialValue = 0 };
             const vk::SemaphoreCreateInfo sem_info{ .pNext = &type_info };
@@ -1256,6 +1260,113 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
     return true;
 }
 
+// the strategy line + the memory mapping keys: ECVLAB `paths` line, result.json "gpu_paths", capture manifest "gpu_paths"
+static void publish_gpu_paths(VKState &s) {
+    publish_paths_line(describe(s.gpu_caps, s.gpu_strategy) + s.mapping_paths);
+}
+
+// Memory mapping method (gpu_caps.h choose_mapping_method): the zero-copy native buffer where the driver offers the AHardwareBuffer import
+// and its start-up self-test passed (native_buffer.cpp: CPU <-> GPU coherency through the real import, mprotect traps, ARM64 atomics, then
+// the CPU speed of the mapping), else the double buffer (the real fallback tier), disabled last. The verdict is cached per driver build and
+// system build in <files dir>/zero-copy-selftest.cache, so the test runs once per driver/system update. Never a vendor/device-name decision.
+static void select_mapping_method(VKState &s, const Config &cfg) {
+    constexpr int test_version = 1; // bump when the test or its shader changes
+    const int requested = cfg.current_config.memory_mapping_override;
+    s.zero_copy = {};
+    s.zero_copy_verdict = ZeroCopyVerdict::NotRun;
+    if (!(s.supported_mapping_methods_mask & (1 << mapping_method_native_buffer))) {
+        s.zero_copy_source = "unsupported";
+    } else if (s.gpu_forced.double_buffer || s.gpu_forced.no_mapping) {
+        s.zero_copy_source = "forced";
+    } else {
+        fs::path flag_dir = s.vita_fs_path;
+        if (!flag_dir.has_filename())
+            flag_dir = flag_dir.parent_path();
+        flag_dir = flag_dir.parent_path();
+        std::string driver_info;
+        try {
+            const auto chain = s.physical_device.getProperties2KHR<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDriverProperties>();
+            const auto &driver = chain.get<vk::PhysicalDeviceDriverProperties>();
+            driver_info = std::string(driver.driverName.data()) + "/" + driver.driverInfo.data();
+        } catch (...) {
+        }
+        std::string system_build;
+        const char *import_kind = "none";
+#ifdef __ANDROID__
+        // gralloc and the kernel's dma-buf heaps decide the memory behind the hardware buffer: a system update re-runs the test
+        char fingerprint[PROP_VALUE_MAX] = {};
+        if (__system_property_get("ro.build.fingerprint", fingerprint) > 0)
+            system_build = fingerprint;
+        import_kind = s.support_android_buffer_import ? "import" : "fd";
+#endif
+        const auto &props = s.physical_device_properties;
+        const std::string key = fmt::format("v{}|{}|{:x}:{:x}|{}|{}|{}|ahb={}", test_version, props.deviceName.data(), props.vendorID, props.deviceID,
+            props.driverVersion, driver_info, system_build, import_kind);
+        const fs::path cache_path = flag_dir / "zero-copy-selftest.cache";
+        try {
+            std::ifstream in(cache_path.string());
+            std::string cached_key, cached_verdict, cached_measure;
+            if (in && std::getline(in, cached_key) && std::getline(in, cached_verdict) && std::getline(in, cached_measure) && cached_key == key) {
+                const ZeroCopyVerdict verdict = zero_copy_verdict_from_string(cached_verdict);
+                ZeroCopyMeasurement &z = s.zero_copy;
+                unsigned rounds = 0, c2g = 0, g2c = 0;
+                int rt = 0, wt = 0, at = 0;
+                if (verdict != ZeroCopyVerdict::NotRun && verdict != ZeroCopyVerdict::FailImport
+                    && std::sscanf(cached_measure.c_str(), "rd=%lf wr=%lf rounds=%u c2g=%u g2c=%u rt=%d wt=%d at=%d", &z.read_ratio, &z.write_ratio,
+                           &rounds, &c2g, &g2c, &rt, &wt, &at)
+                        == 8) {
+                    z.ran = z.imported = true;
+                    z.rounds = rounds;
+                    z.cpu_to_gpu_mismatches = c2g;
+                    z.gpu_to_cpu_mismatches = g2c;
+                    z.read_trap = rt != 0;
+                    z.write_trap = wt != 0;
+                    z.atomics = at != 0;
+                    s.zero_copy_verdict = verdict;
+                    s.zero_copy_source = "cache";
+                }
+            }
+        } catch (...) {
+        }
+        if (s.zero_copy_source != "cache") {
+            double ms = 0;
+            std::string note;
+            s.zero_copy = native_buffer::run_selftest(s, ms, note);
+            s.zero_copy_verdict = judge_zero_copy(s.zero_copy);
+            s.zero_copy_source = "selftest";
+            LOG_WARN("Zero-copy mapping self-test: {} in {:.0f} ms ({} GPU rounds, mismatches cpu->gpu {} gpu->cpu {}, read/write trap {}/{}, atomics {}, "
+                     "CPU read/write speed of the mapping {:.2f}/{:.2f} of process memory, minimum {:.2f}); {}",
+                to_string(s.zero_copy_verdict), ms, s.zero_copy.rounds, s.zero_copy.cpu_to_gpu_mismatches, s.zero_copy.gpu_to_cpu_mismatches,
+                s.zero_copy.read_trap, s.zero_copy.write_trap, s.zero_copy.atomics, s.zero_copy.read_ratio, s.zero_copy.write_ratio, zero_copy_min_cpu_ratio, note);
+            // an allocation that failed or a test that could not finish proves nothing: it runs again next session
+            if (s.zero_copy_verdict != ZeroCopyVerdict::NotRun && s.zero_copy_verdict != ZeroCopyVerdict::FailImport) {
+                try {
+                    const ZeroCopyMeasurement &z = s.zero_copy;
+                    std::ofstream out(cache_path.string(), std::ios::trunc);
+                    out << key << "\n"
+                        << to_string(s.zero_copy_verdict) << "\n"
+                        << fmt::format("rd={:.4f} wr={:.4f} rounds={} c2g={} g2c={} rt={} wt={} at={}", z.read_ratio, z.write_ratio, z.rounds,
+                               z.cpu_to_gpu_mismatches, z.gpu_to_cpu_mismatches, z.read_trap ? 1 : 0, z.write_trap ? 1 : 0, z.atomics ? 1 : 0)
+                        << "\n";
+                } catch (...) {
+                }
+            }
+        }
+    }
+    // a passed self-test makes the native buffer selectable; it is chosen by default once zero_copy_mapping_default is on (gpu_caps.h)
+    const bool zero_copy_selectable = s.zero_copy_verdict == ZeroCopyVerdict::Pass && (zero_copy_mapping_default || s.gpu_forced.zero_copy);
+    const int chosen = choose_mapping_method(s.supported_mapping_methods_mask, requested, zero_copy_selectable, s.gpu_forced);
+    s.mapping_method = static_cast<MappingMethod>(chosen);
+    if (requested >= 0 && requested != chosen)
+        LOG_WARN("Memory mapping {} requested by the save state is unavailable here (supported mask 0x{:X}, zero-copy {}); using {}",
+            mapping_method_name(requested), s.supported_mapping_methods_mask, to_string(s.zero_copy_verdict), mapping_method_name(chosen));
+    s.mapping_paths = fmt::format(" mapping={} zero_copy={} zc_src={} zc_rd={:.2f} zc_wr={:.2f}", mapping_method_name(chosen), to_string(s.zero_copy_verdict),
+        s.zero_copy_source, s.zero_copy.read_ratio, s.zero_copy.write_ratio);
+    LOG_WARN("Memory mapping: {} (zero-copy {} from {}, supported mask 0x{:X})", mapping_method_name(chosen), to_string(s.zero_copy_verdict), s.zero_copy_source,
+        s.supported_mapping_methods_mask);
+    publish_gpu_paths(s);
+}
+
 // B168: the dynamic-rendering road (local-read fetch) is taken only when the start-up self-test proves its framebuffer fetch on this driver,
 // driven exactly as the renderer drives it (gpu_caps_selftest.h, dynamic_rendering). Anything but a pass (wrong reads, the reference path
 // disagreeing, the test not running) re-chooses the strategy without dynamic rendering: the VkRenderPass road with its own measured
@@ -1328,7 +1439,7 @@ static void verify_local_read_road(VKState &s) {
     s.support_rasterized_order_access = s.gpu_caps.roaa_color && next.fbfetch != FbFetchPath::InputAttachmentBarrier && next.fbfetch != FbFetchPath::CopySnapshot;
     s.use_copy_snapshot = next.fbfetch == FbFetchPath::CopySnapshot;
     LOG_WARN("GPU paths after the local-read self-test: {}", describe(s.gpu_caps, s.gpu_strategy));
-    publish_paths_line(describe(s.gpu_caps, s.gpu_strategy));
+    publish_gpu_paths(s);
 }
 
 // Decides features.split_fbfetch_between_draws (B025). The subpass-input fetch path is run once on the real driver (gpu_caps_selftest.h): two
@@ -1424,7 +1535,7 @@ static void select_fbfetch_split(VKState &s) {
         s.pipeline_cache.drop_coherent_framebuffer_fetch();
         s.support_rasterized_order_access = false;
         s.gpu_strategy.fbfetch = FbFetchPath::InputAttachmentBarrier;
-        publish_paths_line(describe(s.gpu_caps, s.gpu_strategy));
+        publish_gpu_paths(s);
         select_fbfetch_split(s); // the key now says roaa=0: the input-attachment rung gets its own measurement
         return;
     }
@@ -1446,7 +1557,7 @@ static void select_fbfetch_split(VKState &s) {
     if (!decided && result == st::Result::NotRun && report.mismatch_split > 0.0005 && !s.use_dynamic_rendering && !s.use_copy_snapshot) {
         s.use_copy_snapshot = true;
         s.gpu_strategy.fbfetch = FbFetchPath::CopySnapshot;
-        publish_paths_line(describe(s.gpu_caps, s.gpu_strategy));
+        publish_gpu_paths(s);
         LOG_WARN("fbfetch: self-test reference path disagrees with the model (mismatch_split {:.5f}): switching to the copy-snapshot rung", report.mismatch_split);
     }
     LOG_WARN("Framebuffer-fetch self-test: {} (source {}), split between consecutive fetching draws = {}, primitives of one draw serialised = {}; mismatch in-pass raw {:.5f} float {:.5f} one-draw batch {:.5f} split {:.5f}, {:.0f} ms {}",
@@ -1488,30 +1599,12 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     // B140: multisampling is usable when the strategy's resolve path, sample rate shading and the subpass-input fetch are all there
     msaa::init(*this);
 
-    // the mapping method follows the driver capabilities (gpu_caps.h choose_mapping_method); only a save state asks for
-    // the method it was recorded with
-    const std::string_view mapping_string[] = { "Disabled", "Double buffer", "External Host", "Page Table", "Native Buffer" };
-    const int requested_mapping = cfg.current_config.memory_mapping_override;
-    mapping_method = static_cast<MappingMethod>(choose_mapping_method(supported_mapping_methods_mask, requested_mapping));
-    if (requested_mapping >= 0 && requested_mapping != static_cast<int>(mapping_method))
-        LOG_WARN("Memory mapping {} requested by the save state is unavailable on this driver (supported mask 0x{:X}); using {}",
-            requested_mapping, supported_mapping_methods_mask, mapping_string[static_cast<int>(mapping_method)]);
+    // the mapping method: zero-copy native buffer after its start-up self-test, else double buffer, else disabled (a save state may
+    // request a method; gpu_caps.h choose_mapping_method). Decided before the guest memory is created (app_init.cpp late_init: the
+    // zero-copy methods need the guest page table)
+    select_mapping_method(*this, cfg);
 
     features.enable_memory_mapping = mapping_method != MappingMethod::Disabled;
-
-#ifdef __ANDROID__
-    if (mapping_method == MappingMethod::NativeBuffer) {
-        // dynamically load the symbols
-        void *libandroid = dlopen("libandroid.so", RTLD_LAZY);
-        _AHardwareBuffer_getNativeHandle = reinterpret_cast<decltype(_AHardwareBuffer_getNativeHandle)>(dlsym(libandroid, "AHardwareBuffer_getNativeHandle"));
-        _AHardwareBuffer_allocate = reinterpret_cast<decltype(_AHardwareBuffer_allocate)>(dlsym(libandroid, "AHardwareBuffer_allocate"));
-        _AHardwareBuffer_lock = reinterpret_cast<decltype(_AHardwareBuffer_lock)>(dlsym(libandroid, "AHardwareBuffer_lock"));
-        _AHardwareBuffer_unlock = reinterpret_cast<decltype(_AHardwareBuffer_unlock)>(dlsym(libandroid, "AHardwareBuffer_unlock"));
-        _AHardwareBuffer_release = reinterpret_cast<decltype(_AHardwareBuffer_release)>(dlsym(libandroid, "AHardwareBuffer_release"));
-    }
-#endif
-
-    LOG_INFO("Using the following memory mapping method: {}", mapping_string[static_cast<int>(mapping_method)]);
 
 #if defined(__linux__) && !defined(__ANDROID__) // According to my tests (Macdu), mprotect on buffers (mapped with external memory host) only works with Nvidia drivers
     surface_cache.can_mprotect_mapped_memory = mapping_method == MappingMethod::DoubleBuffer
@@ -1606,8 +1699,8 @@ void VKState::log_gpu_configuration(const Config &cfg) {
         (mapping_idx >= 0 && mapping_idx <= 4) ? mapping_names[mapping_idx] : "?",
         screen_renderer.filter ? screen_renderer.filter->get_name() : "<not created yet>",
         res_multiplier, cfg.validation_layer);
-    LOG_INFO("  session config: fullscreen={} stretch_display_area={} hd_res_pixel_perfect={} swapchain={}x{} present_gui_in_own_pass={} swapchain_storage_unsupported={}",
-        fullscreen, stretch_the_display_area, fullscreen_hd_res_pixel_perfect,
+    LOG_INFO("  session config: fullscreen={} stretch_display_area={} swapchain={}x{} present_gui_in_own_pass={} swapchain_storage_unsupported={}",
+        fullscreen, stretch_the_display_area,
         screen_renderer.extent.width, screen_renderer.extent.height, present_gui_in_own_pass, swapchain_storage_unsupported);
     // shaders_path is only filled in by set_app(), which runs after this, so it is reported by the
     // pipeline failure dump instead
@@ -1680,6 +1773,10 @@ void VKState::cleanup() {
         log_device_fault();
         throw;
     }
+#if ECV_LAB_PROF
+    // the recorder's query pools go with the device (the device is idle here)
+    ecv::oracle::prof::gpu_device_lost_or_destroyed();
+#endif
 
     request_queue.abort();
 
@@ -1730,14 +1827,8 @@ void VKState::cleanup() {
         if (auto *ext = std::get_if<ExternalBuffer>(&mapping.buffer_impl)) {
             device.destroyBuffer(mapping.buffer);
             device.freeMemory(ext->memory);
-#ifdef __ANDROID__
-            if (mapping_method == MappingMethod::NativeBuffer && ext->extra) {
-                AHardwareBuffer *hardware_buffer = reinterpret_cast<AHardwareBuffer *>(ext->extra);
-                _AHardwareBuffer_unlock(hardware_buffer, nullptr);
-                if (support_android_buffer_import)
-                    _AHardwareBuffer_release(hardware_buffer);
-            }
-#endif
+            if (mapping_method == MappingMethod::NativeBuffer)
+                native_buffer::release_hardware_buffer(ext->extra);
         }
     }
     mapped_memories.clear();
@@ -1835,15 +1926,12 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         if (fb_h > 0.0f) {
             const float window_aspect = fb_w / fb_h;
             constexpr float vita_aspect = static_cast<float>(DEFAULT_RES_WIDTH) / DEFAULT_RES_HEIGHT;
-            const bool pixel_perfect = fullscreen_hd_res_pixel_perfect && fullscreen
-                && !(screen_renderer.extent.width % DEFAULT_RES_WIDTH)
-                && !(screen_renderer.extent.height % (DEFAULT_RES_HEIGHT - 4));
-            if (stretch_the_display_area && !pixel_perfect) {
+            if (stretch_the_display_area) {
                 display.viewport_x = 0.0f;
                 display.viewport_y = 0.0f;
                 display.viewport_w = fb_w;
                 display.viewport_h = fb_h;
-            } else if ((window_aspect > vita_aspect) && !pixel_perfect) {
+            } else if (window_aspect > vita_aspect) {
                 display.viewport_w = fb_h * vita_aspect;
                 display.viewport_h = fb_h;
                 display.viewport_x = (fb_w - display.viewport_w) / 2.0f;
@@ -1986,11 +2074,13 @@ void VKState::swap_window() {
     // look once a frame if we need to save the pipeline cache
     const auto time_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
-    if (time_s >= pipeline_cache.next_pipeline_cache_save) {
+    uint64_t save_due = pipeline_cache.next_pipeline_cache_save.load();
+    if (static_cast<uint64_t>(time_s) >= save_due) {
         pipeline_cache.save_pipeline_cache();
     flush_shader_cache_writes();
 
-        pipeline_cache.next_pipeline_cache_save = std::numeric_limits<uint64_t>::max();
+        // a worker that compiled a pipeline during the save has set a later deadline: it stays
+        pipeline_cache.next_pipeline_cache_save.compare_exchange_strong(save_due, std::numeric_limits<uint64_t>::max());
     } else if (pipeline_cache.pipelines.size() != pipeline_cache.last_saved_pipeline_count
         && time_s >= pipeline_cache.last_save_time_s + 30 && pipeline_cache.last_save_time_s != 0) {
         // new pipelines since the last save and the debounce never fired (compiles keep coming): save at least every 30 s
@@ -2118,7 +2208,9 @@ bool VKState::map_memory_page_table_fallback(MemState &mem, Ptr<void> address, u
     const vk::Buffer mapped_buffer = buffer.buffer;
 
     add_external_mapping(mem, address.address(), size, static_cast<uint8_t *>(buffer.mapped_data));
-    mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address };
+    MappedMemory mapping{ address.address(), std::move(buffer), mapped_buffer, size, buffer_address };
+    mapping.buffer_offset = static_cast<uint32_t>(buffer_offset);
+    mapped_memories[address.address()] = std::move(mapping);
     return true;
 }
 
@@ -2129,30 +2221,12 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
     LOG_INFO("map_memory: addr 0x{:X} size 0x{:X} method {}", address.address(), size, static_cast<int>(mapping_method));
     constexpr vk::BufferUsageFlags mapped_memory_flags = vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst;
 
-    // returns -1 when the imported memory has no host-coherent type: the caller must NOT import it.
-    // Memory mapping writes guest data straight through the mapped pointer and expects the GPU to
-    // observe it without any flush, so a non-coherent import silently feeds the GPU stale
-    // vertex/index/uniform data (broken geometry). Mali-G52 driver 27.0.0 reports exactly this for
-    // AHardwareBuffer imports, hence the page-table fallback at the call sites.
-    auto find_suitable_mapped_type = [&](uint32_t hardware_types) -> int {
-        if (hardware_types == 0) {
-            LOG_ERROR("Imported memory reports no compatible memory types");
-            return -1;
-        }
-        return native_buffer_memory_type(physical_device_memory, hardware_types);
-    };
-
-    auto report_no_coherent = [](const char *kind) {
-        LOG_WARN_ONCE("No host-coherent memory type for {} import: using page-table mapping for this range instead", kind);
-    };
-
     switch (mapping_method) {
     case MappingMethod::NativeBuffer: {
 #ifdef __ANDROID__
         static std::atomic<bool> ahb_atomics_broken{ false };
-        const bool device_atomics_broken = ahb_atomics_broken.load(std::memory_order_relaxed);
         // Once a device is known to fault atomics on AHB mappings all ranges go page-table
-        if (device_atomics_broken) {
+        if (ahb_atomics_broken.load(std::memory_order_relaxed)) {
             LOG_INFO_ONCE("This device's AHardwareBuffer mappings fault ARM64 atomics - using page-table mapping for every range");
             return map_memory_page_table_fallback(mem, address, size);
         }
@@ -2174,121 +2248,30 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
             }
         }
 
-        // if we get there, this means we support the hardware buffer extension
-        AHardwareBuffer_Desc buffer_desc{
-            .width = static_cast<uint32_t>(size + KiB(4)),
-            .height = 1,
-            .layers = 1,
-            .format = AHARDWAREBUFFER_FORMAT_BLOB,
-            .usage = AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
-        };
-        AHardwareBuffer *buffer = nullptr;
-        void *mapped_location = nullptr;
-        int err = _AHardwareBuffer_allocate(&buffer_desc, &buffer);
-        if (err != 0) {
-            LOG_ERROR("Failed to allocate Android hardware buffer, error {} — falling back to page-table mapping for 0x{:X}", err, address.address());
+        // The guest range starts at the same offset inside its host page as in guest addresses, so the host pages of the buffer line
+        // up with the host-page grid of guest addresses: an mprotect trap (texture/surface write traps, aligned to host pages in guest
+        // addresses) covers exactly the guest bytes it covers in the linear arena. 0 with 4 KiB host pages. 4 KiB after the range:
+        // slack for reads just past its end (as the other methods have).
+        const uint32_t host_page = static_cast<uint32_t>(std::max<int>(mem.host_page_size, static_cast<int>(KiB(4))));
+        const uint32_t page_offset = address.address() % host_page;
+        native_buffer::Import imp;
+        std::string detail;
+        const native_buffer::ImportResult imported = native_buffer::import(*this, uint64_t(size) + page_offset + KiB(4), mapped_memory_flags, true, imp, detail);
+        if (imported != native_buffer::ImportResult::Ok) {
+            if (imported == native_buffer::ImportResult::Atomics)
+                ahb_atomics_broken.store(true, std::memory_order_relaxed);
+            LOG_ERROR("Native buffer for 0x{:X} (0x{:X} bytes) failed: {} ({}) - this range falls back to a page-table mapping", address.address(), size,
+                native_buffer::to_string(imported), detail);
             return map_memory_page_table_fallback(mem, address, size);
         }
-        err = _AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &mapped_location);
-        if (err != 0) {
-            LOG_ERROR("Failed to lock Android hardware buffer, error {} — falling back to page-table mapping for 0x{:X}", err, address.address());
-            _AHardwareBuffer_release(buffer);
-            return map_memory_page_table_fallback(mem, address, size);
-        }
-
-        if (!device_atomics_broken && !test_arm64_atomics_on(mapped_location)) {
-            LOG_ERROR("ARM64 atomics fault on the AHardwareBuffer mapping for 0x{:X} — falling back to page-table mapping for this range", address.address());
-            ahb_atomics_broken.store(true, std::memory_order_relaxed);
-            _AHardwareBuffer_unlock(buffer, nullptr);
-            _AHardwareBuffer_release(buffer);
-            return map_memory_page_table_fallback(mem, address, size);
-        }
-
-        vk::DeviceMemory device_memory;
-        // vulkan.hpp throws on failure: degrade to the fallback mapping, never terminate the process
-        try {
-            // prefer this extension
-            if (support_android_buffer_import) {
-                const vk::AndroidHardwareBufferPropertiesANDROID hardware_props = device.getAndroidHardwareBufferPropertiesANDROID(*buffer);
-
-                const int mapped_memory_type = find_suitable_mapped_type(hardware_props.memoryTypeBits);
-                if (mapped_memory_type >= 0)
-                    LOG_INFO("NativeBuffer 0x{:X}: import memoryTypeBits=0x{:X} chose type {} ({})", address.address(),
-                        hardware_props.memoryTypeBits, mapped_memory_type,
-                        vk::to_string(physical_device_memory.memoryTypes[mapped_memory_type].propertyFlags));
-                if (mapped_memory_type < 0) {
-                    report_no_coherent("AHardwareBuffer");
-                    _AHardwareBuffer_unlock(buffer, nullptr);
-                    _AHardwareBuffer_release(buffer);
-                    return map_memory_page_table_fallback(mem, address, size);
-                }
-                vk::StructureChain<vk::MemoryAllocateInfo, vk::ImportAndroidHardwareBufferInfoANDROID, vk::MemoryAllocateFlagsInfo> alloc_info{
-                    vk::MemoryAllocateInfo{
-                        .allocationSize = hardware_props.allocationSize,
-                        .memoryTypeIndex = static_cast<uint32_t>(mapped_memory_type) },
-                    vk::ImportAndroidHardwareBufferInfoANDROID{
-                        .buffer = buffer },
-                    vk::MemoryAllocateFlagsInfo{
-                        .flags = vk::MemoryAllocateFlagBits::eDeviceAddress }
-                };
-                device_memory = device.allocateMemory(alloc_info.get());
-            } else {
-                const native_handle_t *handle = _AHardwareBuffer_getNativeHandle(buffer);
-                if (handle == nullptr || handle->numFds == 0 || handle->data[0] == -1) {
-                    LOG_ERROR("Failed to get native handle — falling back to page-table mapping for 0x{:X}", address.address());
-                    _AHardwareBuffer_unlock(buffer, nullptr);
-                    _AHardwareBuffer_release(buffer);
-                    return map_memory_page_table_fallback(mem, address, size);
-                }
-
-                int fd = handle->data[0];
-                const vk::MemoryFdPropertiesKHR fd_props = device.getMemoryFdPropertiesKHR(vk::ExternalMemoryHandleTypeFlagBits::eOpaqueFd, fd);
-                const int mapped_memory_type = find_suitable_mapped_type(fd_props.memoryTypeBits);
-                if (mapped_memory_type < 0) {
-                    report_no_coherent("dma-buf fd");
-                    _AHardwareBuffer_unlock(buffer, nullptr);
-                    _AHardwareBuffer_release(buffer);
-                    return map_memory_page_table_fallback(mem, address, size);
-                }
-                vk::StructureChain<vk::MemoryAllocateInfo, vk::ImportMemoryFdInfoKHR, vk::MemoryAllocateFlagsInfo> alloc_info{
-                    vk::MemoryAllocateInfo{
-                        .allocationSize = size + KiB(4),
-                        .memoryTypeIndex = static_cast<uint32_t>(mapped_memory_type) },
-                    vk::ImportMemoryFdInfoKHR{
-                        .handleType = vk::ExternalMemoryHandleTypeFlagBits::eOpaqueFd,
-                        .fd = fd },
-                    vk::MemoryAllocateFlagsInfo{
-                        .flags = vk::MemoryAllocateFlagBits::eDeviceAddress }
-                };
-                device_memory = device.allocateMemory(alloc_info.get());
-            }
-
-            vk::StructureChain<vk::BufferCreateInfo, vk::ExternalMemoryBufferCreateInfoKHR> buffer_info{
-                vk::BufferCreateInfo{
-                    .size = size + KiB(4),
-                    .usage = mapped_memory_flags,
-                    .sharingMode = vk::SharingMode::eExclusive },
-                vk::ExternalMemoryBufferCreateInfoKHR{
-                    .handleTypes = support_android_buffer_import ? vk::ExternalMemoryHandleTypeFlagBits::eAndroidHardwareBufferANDROID : vk::ExternalMemoryHandleTypeFlagBits::eOpaqueFd }
-            };
-            const vk::Buffer mapped_buffer = device.createBuffer(buffer_info.get());
-            device.bindBufferMemory(mapped_buffer, device_memory, 0);
-
-            vk::BufferDeviceAddressInfoKHR address_info{
-                .buffer = mapped_buffer
-            };
-            const uint64_t buffer_address = device.getBufferAddress(address_info);
-
-            add_external_mapping(mem, address.address(), size, reinterpret_cast<uint8_t *>(mapped_location));
-            mapped_memories[address.address()] = { address.address(), ExternalBuffer{ device_memory, buffer }, mapped_buffer, size, buffer_address };
-        } catch (const vk::SystemError &err) {
-            LOG_ERROR("Native buffer Vulkan import failed ({}) — falling back to page-table mapping for 0x{:X}", err.what(), address.address());
-            _AHardwareBuffer_unlock(buffer, nullptr);
-            _AHardwareBuffer_release(buffer);
-            return map_memory_page_table_fallback(mem, address, size);
-        }
+        LOG_INFO_ONCE("NativeBuffer: guest ranges imported into memory type {} ({})", imp.memory_type, vk::to_string(physical_device_memory.memoryTypes[imp.memory_type].propertyFlags));
+        uint8_t *const mapped_location = imp.cpu + page_offset;
+        add_external_mapping(mem, address.address(), size, mapped_location);
+        MappedMemory mapping{ address.address(), ExternalBuffer{ imp.memory, imp.hardware_buffer }, imp.buffer, size, imp.device_address + page_offset };
+        mapping.buffer_offset = page_offset;
+        mapped_memories[address.address()] = std::move(mapping);
 #else
-        LOG_CRITICAL("Native buffer is only supported on Android!\n");
+        LOG_CRITICAL("Native buffer is only supported on Android!");
 #endif
         break;
     }
@@ -2321,7 +2304,9 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         const vk::Buffer mapped_buffer = buffer.buffer;
 
         add_external_mapping(mem, address.address(), size, static_cast<uint8_t *>(buffer.mapped_data));
-        mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address };
+        MappedMemory mapping{ address.address(), std::move(buffer), mapped_buffer, size, buffer_address };
+        mapping.buffer_offset = static_cast<uint32_t>(buffer_offset);
+        mapped_memories[address.address()] = std::move(mapping);
         break;
     }
 
@@ -2421,12 +2406,7 @@ void VKState::release_cached_native_buffer(CachedNativeBuffer &cached) {
     device.destroyBuffer(cached.mapping.buffer);
     if (auto *ext = std::get_if<ExternalBuffer>(&cached.mapping.buffer_impl)) {
         device.freeMemory(ext->memory);
-        if (ext->extra) {
-            AHardwareBuffer *hardware_buffer = reinterpret_cast<AHardwareBuffer *>(ext->extra);
-            _AHardwareBuffer_unlock(hardware_buffer, nullptr);
-            if (support_android_buffer_import)
-                _AHardwareBuffer_release(hardware_buffer);
-        }
+        native_buffer::release_hardware_buffer(ext->extra);
     }
 }
 
@@ -2589,12 +2569,8 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
         device.destroyBuffer(ite->second.buffer);
         ExternalBuffer &buffer = std::get<ExternalBuffer>(ite->second.buffer_impl);
         device.freeMemory(buffer.memory);
-
-        AHardwareBuffer *hardware_buffer = reinterpret_cast<AHardwareBuffer *>(buffer.extra);
-        _AHardwareBuffer_unlock(hardware_buffer, nullptr);
-        // When using external fd, it takes ownership of the handle, so don't release it in this case
-        if (support_android_buffer_import)
-            _AHardwareBuffer_release(hardware_buffer);
+        // the fd import got its own duplicate of the dma-buf fd (native_buffer.cpp): the hardware buffer is always ours to release
+        native_buffer::release_hardware_buffer(buffer.extra);
         break;
     }
 #endif
@@ -2618,7 +2594,45 @@ std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> a
         return { nullptr, 0 };
     }
 
-    return std::make_tuple(mapped_memory->second.buffer, address.address() - mapped_memory->first);
+    return std::make_tuple(mapped_memory->second.buffer, address.address() - mapped_memory->first + mapped_memory->second.buffer_offset);
+}
+
+std::optional<GuestSpan> VKState::mapping_span_at(const uint64_t address) const {
+    if (address > std::numeric_limits<Address>::max())
+        return std::nullopt;
+    // mapped_memories is ordered by descending address: lower_bound is the mapping with the highest start <= address
+    const auto it = mapped_memories.lower_bound(static_cast<Address>(address));
+    if (it == mapped_memories.end() || address >= static_cast<uint64_t>(it->first) + it->second.size)
+        return std::nullopt;
+    return GuestSpan{ it->first, static_cast<uint64_t>(it->first) + it->second.size };
+}
+
+std::optional<uint64_t> VKState::next_mapping_start(const uint64_t address) const {
+    if (address > std::numeric_limits<Address>::max())
+        return std::nullopt;
+    // the element before lower_bound (descending order) has the lowest start above the address
+    const auto it = mapped_memories.lower_bound(static_cast<Address>(address));
+    if (it == mapped_memories.begin())
+        return std::nullopt;
+    return static_cast<uint64_t>(std::prev(it)->first);
+}
+
+uint64_t VKState::copy_mirrors_to_guest(const MemState &mem, const Address first, const uint32_t row_stride, const uint32_t row_bytes, const uint32_t row_count) {
+    uint64_t copied = 0;
+    for (uint32_t row = 0; row < row_count; row++) {
+        const uint64_t row_start = static_cast<uint64_t>(first) + static_cast<uint64_t>(row) * row_stride;
+        for_each_mapped_part(
+            row_start, row_bytes, [this](uint64_t a) { return mapping_span_at(a); }, [this](uint64_t a) { return next_mapping_start(a); },
+            [&](const GuestSpan &span, uint64_t part, uint64_t bytes) {
+                const auto it = mapped_memories.find(static_cast<Address>(span.start));
+                if (it == mapped_memories.end() || !std::holds_alternative<vkutil::Buffer>(it->second.buffer_impl))
+                    return;
+                const uint8_t *src = static_cast<const uint8_t *>(std::get<vkutil::Buffer>(it->second.buffer_impl).mapped_data) + (part - span.start);
+                std::memcpy(Ptr<uint8_t>(static_cast<Address>(part)).get(mem), src, bytes);
+                copied += bytes;
+            });
+    }
+    return copied;
 }
 
 uint64_t VKState::get_matching_device_address(const Address address) {
@@ -2823,6 +2837,7 @@ void VKState::preclose_action() {
 
     log_shader_cache_summary("session end");
     pipeline_cache.save_pipeline_cache();
+    pipeline_cache.prewarm_stop();
 }
 
 BufferTrapping::BufferTrapping(VKState &state)

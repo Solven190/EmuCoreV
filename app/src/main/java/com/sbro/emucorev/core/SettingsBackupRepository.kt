@@ -240,7 +240,6 @@ class SettingsBackupRepository(
     private fun VitaCoreConfig.toJson(): JSONObject = JSONObject()
         .put("validationLayer", validationLayer)
         .put("logActiveShaders", logActiveShaders)
-        .put("logUniforms", logUniforms)
         .put("logCompatWarn", logCompatWarn)
         .put("pstvMode", pstvMode)
         .put("showInfoBar", showInfoBar)
@@ -257,7 +256,6 @@ class SettingsBackupRepository(
         .put("importTextures", importTextures)
         .put("exportTextures", exportTextures)
         .put("exportAsPng", exportAsPng)
-        .put("fullscreenHdResPixelPerfect", fullscreenHdResPixelPerfect)
         .put("enableGamepadOverlay", enableGamepadOverlay)
         .put("overlayShowTouchSwitch", overlayShowTouchSwitch)
         .put("overlayScale", overlayScale.toDouble())
@@ -286,10 +284,8 @@ class SettingsBackupRepository(
         .put("stretchDisplayArea", stretchDisplayArea)
         .put("frameLimit", frameLimit)
         .put("vSync", vSync)
-        .put("bootAppsFullScreen", bootAppsFullScreen)
         .put("audioBackend", audioBackend)
         .put("audioVolume", audioVolume)
-        .put("bgmVolume", bgmVolume)
         .put("micEnabled", micEnabled)
         .put("micGainPercent", micGainPercent)
         .put("micInputDevice", micInputDevice)
@@ -297,7 +293,6 @@ class SettingsBackupRepository(
         .put("showTouchpadCursor", showTouchpadCursor)
         .put("sysButton", sysButton)
         .put("sysLang", sysLang)
-        .put("cpuPoolSize", cpuPoolSize)
         .put("modulesMode", modulesMode)
         .put("archiveLog", archiveLog)
         .put("logLevel", logLevel)
@@ -309,7 +304,6 @@ class SettingsBackupRepository(
         .put("httpEnable", httpEnable)
         .put("enableCheats", enableCheats)
         .put("colorSurfaceDebug", colorSurfaceDebug)
-        .put("showShaderCacheWarn", showShaderCacheWarn)
         .put("frontCameraType", frontCameraType)
         .put("frontCameraId", frontCameraId)
         .put("frontCameraImage", frontCameraImage)
@@ -319,13 +313,10 @@ class SettingsBackupRepository(
         .put("backCameraImage", backCameraImage)
         .put("backCameraColor", backCameraColor)
         .put("screenshotFormat", screenshotFormat)
-        .put("showWelcome", showWelcome)
-        .put("warnMissingFirmware", warnMissingFirmware)
 
     private fun JSONObject.toVitaCoreConfig(defaults: VitaCoreConfig): VitaCoreConfig = defaults.copy(
         validationLayer = optBoolean("validationLayer", defaults.validationLayer),
         logActiveShaders = optBoolean("logActiveShaders", defaults.logActiveShaders),
-        logUniforms = optBoolean("logUniforms", defaults.logUniforms),
         logCompatWarn = optBoolean("logCompatWarn", defaults.logCompatWarn),
         pstvMode = optBoolean("pstvMode", defaults.pstvMode),
         showInfoBar = optBoolean("showInfoBar", defaults.showInfoBar),
@@ -342,7 +333,6 @@ class SettingsBackupRepository(
         importTextures = optBoolean("importTextures", defaults.importTextures),
         exportTextures = optBoolean("exportTextures", defaults.exportTextures),
         exportAsPng = optBoolean("exportAsPng", defaults.exportAsPng),
-        fullscreenHdResPixelPerfect = optBoolean("fullscreenHdResPixelPerfect", defaults.fullscreenHdResPixelPerfect),
         enableGamepadOverlay = optBoolean("enableGamepadOverlay", defaults.enableGamepadOverlay),
         overlayShowTouchSwitch = optBoolean("overlayShowTouchSwitch", defaults.overlayShowTouchSwitch),
         overlayScale = optFloat("overlayScale", defaults.overlayScale),
@@ -376,10 +366,8 @@ class SettingsBackupRepository(
         stretchDisplayArea = optBoolean("stretchDisplayArea", defaults.stretchDisplayArea),
         frameLimit = FrameLimit.normalize(optInt("frameLimit", defaults.frameLimit)),
         vSync = optBoolean("vSync", defaults.vSync),
-        bootAppsFullScreen = optBoolean("bootAppsFullScreen", defaults.bootAppsFullScreen),
         audioBackend = optString("audioBackend", defaults.audioBackend),
         audioVolume = optInt("audioVolume", defaults.audioVolume),
-        bgmVolume = optInt("bgmVolume", defaults.bgmVolume),
         micEnabled = optBoolean("micEnabled", defaults.micEnabled),
         micGainPercent = optInt("micGainPercent", defaults.micGainPercent),
         micInputDevice = optString("micInputDevice", defaults.micInputDevice),
@@ -387,7 +375,6 @@ class SettingsBackupRepository(
         showTouchpadCursor = optBoolean("showTouchpadCursor", defaults.showTouchpadCursor),
         sysButton = optInt("sysButton", defaults.sysButton),
         sysLang = optInt("sysLang", defaults.sysLang),
-        cpuPoolSize = optInt("cpuPoolSize", defaults.cpuPoolSize),
         modulesMode = optInt("modulesMode", defaults.modulesMode),
         archiveLog = optBoolean("archiveLog", defaults.archiveLog),
         logLevel = optInt("logLevel", defaults.logLevel),
@@ -399,7 +386,6 @@ class SettingsBackupRepository(
         httpEnable = optBoolean("httpEnable", defaults.httpEnable),
         enableCheats = optBoolean("enableCheats", defaults.enableCheats),
         colorSurfaceDebug = optBoolean("colorSurfaceDebug", defaults.colorSurfaceDebug),
-        showShaderCacheWarn = optBoolean("showShaderCacheWarn", defaults.showShaderCacheWarn),
         frontCameraType = optInt("frontCameraType", defaults.frontCameraType),
         frontCameraId = optString("frontCameraId", defaults.frontCameraId),
         frontCameraImage = optString("frontCameraImage", defaults.frontCameraImage),
@@ -409,8 +395,6 @@ class SettingsBackupRepository(
         backCameraImage = optString("backCameraImage", defaults.backCameraImage),
         backCameraColor = optLongValue("backCameraColor", defaults.backCameraColor),
         screenshotFormat = optInt("screenshotFormat", defaults.screenshotFormat),
-        showWelcome = optBoolean("showWelcome", defaults.showWelcome),
-        warnMissingFirmware = optBoolean("warnMissingFirmware", defaults.warnMissingFirmware)
     ).withValidCameraSources()
 
     private fun JSONObject.optFloat(name: String, fallback: Float): Float {

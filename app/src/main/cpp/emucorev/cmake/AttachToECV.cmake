@@ -40,6 +40,8 @@ if(ECV_ORACLE AND EXISTS "${ECV_ORACLE_HOOKS_DIR}/ecv_oracle.h")
     foreach(oracle_target ECV kernel renderer mem audio ctrl touch app modules)
         target_include_directories(${oracle_target} PRIVATE "${ECV_ORACLE_HOOKS_DIR}")
         target_compile_definitions(${oracle_target} PRIVATE ECV_ORACLE=1)
+        # lab recorder (tools/oracles/core-hooks/ecv_prof.h): flicker provenance + wasted-work profiling, same debug-only condition
+        target_compile_definitions(${oracle_target} PRIVATE ECV_LAB_PROF=1)
     endforeach()
 endif()
 
@@ -83,6 +85,7 @@ set(EMUCOREV_BRIDGE_SOURCES
     "${EMUCOREV_BRIDGE_DIR}/src/native_library_runtime.cpp"
     "${EMUCOREV_BRIDGE_DIR}/src/layer_contract.cpp"
     "${EMUCOREV_BRIDGE_DIR}/src/vita_install_bridge.cpp"
+    "${EMUCOREV_BRIDGE_DIR}/src/guest_transfer_bridge.cpp"
     "${EMUCOREV_BRIDGE_DIR}/src/firmware_installer.cpp"
     "${EMUCOREV_BRIDGE_DIR}/src/runtime_bridge.cpp"
     "${EMUCOREV_BRIDGE_DIR}/src/live_resolution.cpp"
@@ -112,6 +115,8 @@ target_sources(ECV PRIVATE ${EMUCOREV_BRIDGE_SOURCES})
 target_sources(ECV PRIVATE $<$<CONFIG:Debug>:${EMUCOREV_BRIDGE_DIR}/src/shell_firmware_research.cpp>)
 target_include_directories(modules PRIVATE "${EMUCOREV_BRIDGE_DIR}/include")
 target_link_libraries(ECV PRIVATE regmgr)
+# guest_transfer_bridge.cpp: host network state (net), SceHttp download host (http)
+target_link_libraries(ECV PRIVATE net http)
 # firmware_installer.cpp decrypts PUP segments with OpenSSL.
 target_link_libraries(ECV PRIVATE crypto)
 

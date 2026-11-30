@@ -41,15 +41,18 @@ add_executable(core_host_tests
     save_data_write_tests.cpp
     fragment_output_tests.cpp
     surface_policy_tests.cpp
+    surface_writeback_split_tests.cpp
     texture_policy_tests.cpp
     texture_memory_tests.cpp
     camera_mic_tests.cpp
     shader_cache_file_tests.cpp
+    pipeline_prewarm_tests.cpp
     session_lifecycle_tests.cpp
     pacing_tests.cpp
     profile_overrides_tests.cpp
     guest_scheduler_tests.cpp
-    netctl_model_tests.cpp)
+    netctl_model_tests.cpp
+    http_protocol_tests.cpp)
 # xxhash.c is compiled in; shader_cache_file.h only needs its declarations
 target_sources(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash/xxhash.c")
 target_include_directories(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash")
@@ -72,6 +75,9 @@ target_include_directories(core_host_tests PRIVATE
     "${CORE_ROOT}/camera/include"
     "${CORE_ROOT}/touch/include"
     "${CORE_ROOT}/net/include"
+    "${CORE_ROOT}/http/include"
+    "${CORE_ROOT}/packages/include"
+    "${CORE_ROOT}/modules/include"
     "${CORE_ROOT}/modules/SceAppUtil"
     "${CORE_ROOT}/modules/SceCodecEngine"
     "${CORE_ROOT}/modules/SceKernelModulemgr"
@@ -133,7 +139,7 @@ set(SS_INCLUDES
     "${ECV_ROOT}/external/miniz" "${ECV_ROOT}/external/xxHash/cmake_unofficial/.."
     "${ECV_ROOT}/external/vita-toolchain/src" "${ECV_ROOT}/external/concurrentqueue"
     "${ECV_ROOT}/external/sdl/include" "${ECV_ROOT}/external/pugixml/src"
-    "${ECV_ROOT}/external/CppCommon" "${ECV_ROOT}/external/imgui" "${ECV_ROOT}/external/stb"
+    "${ECV_ROOT}/external/CppCommon" "${ECV_ROOT}/external/stb"
     "${ECV_ROOT}/external/glad/include"
     "${VK_HEADERS}"
     "${ECV_ROOT}/external/VulkanMemoryAllocator-Hpp/include"

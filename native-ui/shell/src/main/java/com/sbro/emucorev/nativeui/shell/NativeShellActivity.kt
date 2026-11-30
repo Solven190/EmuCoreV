@@ -87,6 +87,11 @@ open class NativeShellActivity : NativeActivity() {
     private external fun nativeRestoreSession(state: String)
     private external fun nativeResetSession()
     private external fun nativeLaunchTransition(active: Boolean)
+    private external fun nativeTransfers(
+        keys: Array<String>, titleIds: Array<String>, phases: IntArray,
+        bytesDone: LongArray, bytesTotal: LongArray, installPercent: IntArray, textImageIds: IntArray,
+        iconImageIds: IntArray, retryable: BooleanArray,
+    )
 
     /**
      * A title is being started from the shell: the shell fades out behind the firmware busy
@@ -290,7 +295,164 @@ open class NativeShellActivity : NativeActivity() {
     protected fun refreshHomeCatalog() = runApp {
         val loader = if (::images.isInitialized) images else return@runApp
         val resources = resourceRoot ?: return@runApp
-        loader.loadHomeImages(loadCatalog() + systemCatalog(resources)) { publishHomeCatalog(it, loader) }
+        loader.loadHomeImages(catalogSources(resources)) { publishHomeCatalog(it, loader) }
+    }
+
+    /**
+     * Home bubbles: the installed titles, then a bubble for every title still being downloaded or
+     * installed (the firmware's download icon bb2891ac until its own icon0 is installed; native
+     * draws the progress bar over it), then the system applications. Worker thread.
+     */
+    private fun catalogSources(resources: File): List<BundledImages.HomeCatalogSource> {
+        val installed = loadCatalog()
+        val ids = installed.mapTo(HashSet()) { it.id }
+        val download = File(resources, "images/indicator_plugin/bb2891ac.png")
+        val pending = transfers
+            .filter { it.active && it.titleId.isNotBlank() && it.titleId !in ids }
+            .distinctBy { it.titleId }
+            .mapNotNull { transfer ->
+                // The title's own icon0 once the host has it, the firmware download icon until then.
+                val icon = File(transfer.iconPath).takeIf { transfer.iconPath.isNotBlank() && it.isFile }
+                    ?: download.takeIf(File::isFile) ?: return@mapNotNull null
+                BundledImages.HomeCatalogSource(transfer.titleId, transfer.title.ifBlank { transfer.titleId },
+                    transfer.contentId, icon, null)
+            }
+        return installed + pending + systemCatalog(resources)
+    }
+
+    // Guest transfers (notification list + Home bubbles in progress).
+    @Volatile private var transfers: List<ShellTransfer> = emptyList()
+    // Worker-thread state of the published transfers.
+    private var transferText: ShellTransferText? = null
+    private val transferTextSignatures = HashMap<Int, String>()
+    private val transferIconPaths = HashMap<Int, String>()
+    private var transferPromptsUploaded = false
+    private var publishedTransferBubbles: Map<String, String> = emptyMap()
+    private var publishedTransferPhases: Map<String, ShellTransfer.Phase> = emptyMap()
+
+    /**
+     * Guest downloads and installs to show, newest first. Any thread; cheap to call on every poll
+     * (an unchanged list is ignored). A title that becomes installed while the shell is shown gets
+     * its Home bubble right away.
+     */
+    fun setTransfers(list: List<ShellTransfer>) {
+        val next = list.take(MAX_TRANSFERS)
+        if (next == transfers) return
+        transfers = next
+        runApp { publishTransfers() }
+    }
+
+    /** The user confirmed "Do you want to cancel this download?". Main thread. */
+    protected open fun onTransferCancel(key: String) = Unit
+
+    /** A finished or failed entry was selected (an installed title also opens its LiveArea). Main thread. */
+    protected open fun onTransferDismiss(key: String) = Unit
+
+    /** A failed install with its package kept was selected: install it again. Main thread. */
+    protected open fun onTransferRetry(key: String) = Unit
+
+    @Suppress("unused")
+    fun onNativeTransferAction(key: String, action: String) {
+        mainHandler.post {
+            if (closed.get() || isFinishing) return@post
+            when (action) {
+                "cancel" -> onTransferCancel(key)
+                "dismiss" -> onTransferDismiss(key)
+                "retry" -> onTransferRetry(key)
+            }
+        }
+    }
+
+    private fun transferStatus(phase: ShellTransfer.Phase): Int = when (phase) {
+        ShellTransfer.Phase.QUEUED -> R.string.native_ui_notif_waiting_download
+        ShellTransfer.Phase.DOWNLOADING -> R.string.native_ui_notif_downloading
+        ShellTransfer.Phase.PAUSED -> R.string.native_ui_notif_paused
+        ShellTransfer.Phase.DOWNLOAD_FAILED -> R.string.native_ui_notif_download_failed
+        ShellTransfer.Phase.DOWNLOADED -> R.string.native_ui_notif_waiting_install
+        ShellTransfer.Phase.INSTALLING -> R.string.native_ui_notif_installing
+        ShellTransfer.Phase.INSTALLED -> R.string.native_ui_notif_installed
+        ShellTransfer.Phase.INSTALL_FAILED -> R.string.native_ui_notif_install_failed
+    }
+
+    /** Rasters the entry texts, hands the list to native and keeps Home in step. Worker thread. */
+    private fun publishTransfers() {
+        if (!ready || !::images.isInitialized) return
+        val loader = images
+        val resources = resourceRoot ?: return
+        val list = transfers
+        val text = transferText ?: ShellTransferText(resources).also { transferText = it }
+        if (!transferPromptsUploaded) {
+            listOf(
+                TRANSFER_QUESTION_IMAGE to text.question(getString(R.string.native_ui_notif_cancel_download)),
+                TRANSFER_YES_IMAGE to text.label(getString(R.string.native_ui_yes)),
+                TRANSFER_NO_IMAGE to text.label(getString(R.string.native_ui_no)),
+            ).forEach { (id, bitmap) -> try { loader.uploadBitmap(id, bitmap) } finally { bitmap.recycle() } }
+            transferPromptsUploaded = true
+        }
+        val textIds = IntArray(list.size) { index ->
+            val transfer = list[index]
+            val title = transfer.title.ifBlank { transfer.titleId }.ifBlank { transfer.contentId }
+            val status = getString(if (transfer.unsupported) R.string.native_ui_notif_unsupported else transferStatus(transfer.phase))
+            // Downloads: "done / total" (PROVISIONAL, no firmware size format) and the firmware's
+            // "%1 Minutes Left" / "%1 Seconds Left". No speed: the firmware shows none.
+            val downloading = transfer.phase == ShellTransfer.Phase.DOWNLOADING ||
+                transfer.phase == ShellTransfer.Phase.PAUSED
+            val size = if (!downloading) "" else {
+                val done = android.text.format.Formatter.formatShortFileSize(this, maxOf(transfer.bytesDone, 0L))
+                if (transfer.bytesTotal > 0) getString(R.string.native_ui_notif_size_progress, done,
+                    android.text.format.Formatter.formatShortFileSize(this, transfer.bytesTotal)) else done
+            }
+            val left = if (transfer.phase != ShellTransfer.Phase.DOWNLOADING) null
+                else ShellTransferText.timeLeft(transfer.etaSeconds)
+            val timeLeft = left?.let { (value, minutes) ->
+                getString(if (minutes) R.string.native_ui_notif_minutes_left else R.string.native_ui_notif_seconds_left,
+                    value.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            }.orEmpty()
+            val signature = listOf(title, status, size, timeLeft).joinToString("\u0000")
+            val id = TRANSFER_TEXT_IMAGE_BASE + index
+            if (transferTextSignatures[index] != signature) {
+                val bitmap = text.entry(title, status, size, timeLeft)
+                try { loader.uploadBitmap(id, bitmap) } finally { bitmap.recycle() }
+                transferTextSignatures[index] = signature
+            }
+            id
+        }
+        val iconIds = IntArray(list.size) { index ->
+            val path = list[index].iconPath
+            val id = TRANSFER_ICON_IMAGE_BASE + index
+            if (path.isBlank()) {
+                transferIconPaths.remove(index)
+                return@IntArray 0
+            }
+            if (transferIconPaths[index] != path) {
+                val bitmap = decodeFile(File(path)) ?: return@IntArray 0
+                try { loader.uploadBitmap(id, bitmap) } finally { bitmap.recycle() }
+                transferIconPaths[index] = path
+            }
+            id
+        }
+        synchronized(nativeBridgeLock) {
+            if (closed.get()) return
+            nativeTransfers(
+                list.map { it.key }.toTypedArray(), list.map { it.titleId }.toTypedArray(),
+                list.map { it.phase.ordinal }.toIntArray(), list.map { it.bytesDone }.toLongArray(),
+                list.map { it.bytesTotal }.toLongArray(), list.map { it.installPercent }.toIntArray(), textIds,
+                iconIds, list.map { it.retryable }.toBooleanArray(),
+            )
+        }
+        // Bubbles of titles in progress come and go with the catalog; an install not seen finished
+        // before (also one that completed while the shell was in the background) rescans it.
+        val bubbles = list.filter { it.active && it.titleId.isNotBlank() }
+            .distinctBy { it.titleId }.associate { it.titleId to it.iconPath }
+        val installed = list.any { transfer ->
+            transfer.phase == ShellTransfer.Phase.INSTALLED &&
+                publishedTransferPhases[transfer.key] != ShellTransfer.Phase.INSTALLED
+        }
+        publishedTransferPhases = list.associate { it.key to it.phase }
+        if (bubbles != publishedTransferBubbles || installed) {
+            publishedTransferBubbles = bubbles
+            refreshHomeCatalog()
+        }
     }
 
     @Deprecated("NativeActivity has no activity result registry")
@@ -532,12 +694,12 @@ open class NativeShellActivity : NativeActivity() {
             localLoader.liveAreaFallbackTexts = mapOf("User's Guide" to getString(R.string.native_ui_users_guide))
             loader = localLoader
             when (requestedScene) {
-                2 -> localLoader.loadLockImages(loadCatalog() + systemCatalog(resources)) {
+                2 -> localLoader.loadLockImages(catalogSources(resources)) {
                     publishHomeCatalog(it, localLoader)
                 }
                 3 -> {
                     localLoader.loadShellImages()
-                    localLoader.loadHomeImages(loadCatalog() + systemCatalog(resources)) {
+                    localLoader.loadHomeImages(catalogSources(resources)) {
                         publishHomeCatalog(it, localLoader)
                     }
                 }
@@ -594,6 +756,7 @@ open class NativeShellActivity : NativeActivity() {
                 if (!published) return@post
                 startStatusIfResumed()
                 runApp { applyTheme() }
+                runApp { publishTransfers() }
                 restoredApp?.let { (id, state) ->
                     restoredApp = null
                     apps[id]?.let { app -> runApp { app.restore(appHost, state) } }
@@ -838,6 +1001,14 @@ open class NativeShellActivity : NativeActivity() {
         private const val REQUEST_START_PHOTO = 7103
         private const val REQUEST_DOCUMENT = 7104
         private const val APP_IMAGE_BANK = 3000
+        // Transfer rasters (shell.cpp transfer_confirm_text_id / transfer_yes_text_id / transfer_no_text_id).
+        private const val TRANSFER_QUESTION_IMAGE = 45020
+        private const val TRANSFER_YES_IMAGE = 45021
+        private const val TRANSFER_NO_IMAGE = 45022
+        private const val TRANSFER_TEXT_IMAGE_BASE = 45100
+        private const val TRANSFER_ICON_IMAGE_BASE = 45200
+        /** shell_transfers::kMaxEntries. */
+        private const val MAX_TRANSFERS = 64
         const val TROPHIES_TITLE_ID = "NPXS10008"
         const val SETTINGS_TITLE_ID = "NPXS10015"
         private val SYSTEM_APPS = listOf(

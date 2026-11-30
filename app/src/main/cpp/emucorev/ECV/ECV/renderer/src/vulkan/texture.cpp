@@ -35,6 +35,9 @@
 #if ECV_ORACLE
 #include <ecv_gpu_trace.h>
 #endif
+#if ECV_LAB_PROF
+#include <ecv_prof.h>
+#endif
 
 namespace renderer::vulkan {
 
@@ -383,6 +386,10 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
     // the guest starts its next scene, so skip the texture sync.
     if (!context.render_target)
         return;
+#if ECV_LAB_PROF
+    const ecv::oracle::prof::Timer prof_timer(ecv::oracle::prof::C_texture_sync_ns);
+    ecv::oracle::prof::count(ecv::oracle::prof::C_texture_syncs);
+#endif
 
     // why are we doing this here?
     // well textures are synced right before the draw
@@ -426,6 +433,9 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
 #if ECV_ORACLE
     const bool oracle_color_hit = lookup_result.has_value();
 #endif
+#if ECV_LAB_PROF
+    const bool prof_color_hit = lookup_result.has_value();
+#endif
     bool is_depth_surface = false;
     if (!lookup_result.has_value() && !texture_is_cube && is_depth_stencil_compatible_format(base_format, is_depth_surface)) {
         // Try to retrieve depth/stencil cache
@@ -434,6 +444,11 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
 
 #if ECV_ORACLE
     const int oracle_source = oracle_color_hit ? 2 : (lookup_result.has_value() ? 3 : 1);
+#endif
+#if ECV_LAB_PROF
+    const ecv::oracle::prof::TexSource prof_source = prof_color_hit ? ecv::oracle::prof::TS_COLOR_SURFACE
+        : lookup_result.has_value()                                  ? ecv::oracle::prof::TS_DEPTH_SURFACE
+                                                                     : ecv::oracle::prof::TS_CACHE;
 #endif
     if (lookup_result.has_value()) {
         const bool needs_nearest = !context.state.texture_cache.format_supports_linear_filter(lookup_result->format);
@@ -476,6 +491,11 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
     if (ecv::oracle::gpu::enabled())
         ecv::oracle::gpu::tex_bind(static_cast<uint32_t>(index), texture, oracle_source,
             false, 1.0f, 1.0f, 0.0f, 0.0f);
+#endif
+#if ECV_LAB_PROF
+    if (ecv::oracle::prof::on())
+        ecv::oracle::prof::tex(static_cast<uint32_t>(index), texture.data_addr << 2, static_cast<uint32_t>(base_format), gxm::get_width(texture),
+            gxm::get_height(texture), prof_source);
 #endif
 }
 
@@ -1062,9 +1082,11 @@ void VKTextureCache::configure_sampler(size_t index, const SceGxmTexture &textur
         .unnormalizedCoordinates = unnormalized ? VK_TRUE : VK_FALSE,
     };
 
-    // when using nearest filter, disable anisotropy as the pixels can contain data other than color
+    // when using nearest filter, disable anisotropy as the pixels can contain data other than color; single-level
+    // textures (LUTs, data) never get it (the sampler key carries the mip-chain bit, see cache.cpp)
+    const bool has_mip_chain = !no_mips && texture.true_mip_count() > 1;
     const renderer::AnisotropyPlan anisotropy = renderer::plan_anisotropy(anisotropic_filtering, support,
-        sampler_info.magFilter != vk::Filter::eNearest, sampler_info.minFilter != vk::Filter::eNearest, unnormalized);
+        sampler_info.magFilter != vk::Filter::eNearest, sampler_info.minFilter != vk::Filter::eNearest, unnormalized, has_mip_chain);
     sampler_info.anisotropyEnable = anisotropy.enable;
     sampler_info.maxAnisotropy = anisotropy.max_anisotropy;
 

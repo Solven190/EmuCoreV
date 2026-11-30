@@ -37,8 +37,7 @@ class SettingsPersistenceContractTest {
         assertTrue(VitaCoreConfigRepository.APP_ONLY_KEYS.none { it in NativeCoreConfigDefaults.defaults })
         assertTrue("touch-haptics" in VitaCoreConfigRepository.APP_ONLY_KEYS)
         assertFalse("resolution-multiplier" in VitaCoreConfigRepository.APP_ONLY_KEYS)
-        assertFalse("A schema reset must never reset the shader notice preference",
-            "show-shader-cache-warn" in VitaCoreConfigRepository.SCHEMA_RESET_KEYS)
+        assertTrue("Retired keys are no longer managed", VitaCoreConfigRepository.RETIRED_KEYS.none { it in VitaCoreConfigRepository.MANAGED_KEYS })
         assertTrue(VitaCoreConfigRepository.SCHEMA_RESET_KEYS.all { it in VitaCoreConfigRepository.MANAGED_KEYS })
     }
 
@@ -86,18 +85,17 @@ class SettingsPersistenceContractTest {
         val profileTable = cppSource("emucorev/ECV/ECV/config/include/config/profile_overrides.h")
         val runtime = cppSource("emucorev/src/runtime_bridge.cpp")
         val appInit = cppSource("emucorev/ECV/ECV/app/src/app_init.cpp")
-        val gui = cppSource("emucorev/ECV/ECV/gui/src/gui.cpp")
+        val nativeConfig = cppSource("emucorev/ECV/ECV/android/jni/native_config.cpp")
 
-        assertTrue("show-shader-cache-warn must be a serialized global option", "\"show-shader-cache-warn\"" in configHeader)
+        assertTrue("show-compile-shaders must be a serialized global option", "\"show-compile-shaders\"" in configHeader)
         assertTrue("Per-game compile notice must default off", "bool show_compile_shaders = false;" in stateHeader)
-        assertTrue("Per-game config must carry the cache warning", "bool show_shader_cache_warn = true;" in stateHeader)
-        listOf("show-compile-shaders", "show-shader-cache-warn").forEach { key ->
-            assertTrue("Native custom config must read and write $key", "\"gpu\", \"$key\"" in profileTable)
-        }
+        assertTrue("Native custom config must read and write show-compile-shaders", "\"gpu\", \"show-compile-shaders\"" in profileTable)
+        // the shader cache warning was drawn only by the desktop GUI, which the Android core does not build
+        assertFalse("A per-game profile must not carry the retired cache warning", "show-shader-cache-warn" in profileTable)
         assertTrue("Runtime toggle must update the effective profile", "current.show_compile_shaders =" in runtime)
         assertTrue("Renderer must consume the effective compile-notice value", "r.show_compile_shaders = cc.show_compile_shaders;" in appInit)
-        assertTrue("Legacy GUI must consume the effective compile-notice value", "current_config.show_compile_shaders" in gui)
-        assertTrue("Legacy GUI must consume the effective cache-warning value", "current_config.show_shader_cache_warn" in gui)
+        assertTrue("Native config bridge must export the compile-notice value", "config.show_compile_shaders" in nativeConfig)
+        assertTrue("Native config bridge must import the compile-notice value", "fields.showCompileShaders" in nativeConfig)
     }
 
     private fun coreFields(source: String): Set<String> = Regex("""val\s+(\w+)\s*:""")

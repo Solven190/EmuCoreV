@@ -47,10 +47,11 @@ using SceGxmTextureFormat=uint32_t;
 constexpr uint32_t SCE_GXM_TEXTURE_BASE_FORMAT_MASK=0x9f000000u;
 constexpr int SCE_GXM_TEXTURE_LINEAR_STRIDED=1;
 struct SceGxmTexture {
- int uaddr_mode=0,vaddr_mode=0,mag_filter=1,min_filter=1,mip_filter=1,lod_bias=31,lod_min0=0,lod_min1=0,type=0,normalize_mode=1;
+ int uaddr_mode=0,vaddr_mode=0,mag_filter=1,min_filter=1,mip_filter=1,lod_bias=31,lod_min0=0,lod_min1=0,type=0,normalize_mode=1,mip_count=8;
  uint32_t base_format=12,format0=0,swizzle_format=0;
  void set_format(uint32_t f){base_format=(f>>24)&31;format0=f>>31;swizzle_format=(f>>12)&7;}
  int texture_type()const{return type;}int true_lod_min()const{return (lod_min0<<2)|lod_min1;}
+ uint32_t true_mip_count()const{if(type==SCE_GXM_TEXTURE_LINEAR_STRIDED)return 1;uint32_t n=(mip_count+1)&15;return n?n:1;}
 };
 namespace gxm {
 '''+ body('app/src/main/cpp/emucorev/ECV/ECV/gxm/src/textures.cpp', 'SceGxmTextureFormat get_format(') + body('app/src/main/cpp/emucorev/ECV/ECV/gxm/src/textures.cpp', 'SceGxmTextureBaseFormat get_base_format(') + r'''
@@ -85,8 +86,7 @@ struct Device {
  std::map<int,vk::SamplerCreateInfo> infos;int next=1;
  int createSampler(vk::SamplerCreateInfo info){infos.emplace(next,info);return next++;}void destroy(int s){infos.erase(s);}
 };
-struct Features {bool use_texture_viewport=true;};
-struct VKState {Device device;renderer::SamplerSupport sampler_support;Features features;
+struct VKState {Device device;renderer::SamplerSupport sampler_support;
  VKState(){sampler_support.anisotropy=true;sampler_support.max_anisotropy=16;sampler_support.max_lod_bias=16;}};
 struct VKTextureCache:TextureCache {
  VKState state;std::vector<vk::Sampler> samplers=std::vector<int>(8);int anisotropic_filtering=8;
@@ -103,7 +103,7 @@ int main(){
   VKTextureCache cache;SceGxmTexture color;color.type=strided;
   int colorIndex=cache.cache_and_bind_sampler(color);auto linear=cache.info(colorIndex);
   check(linear.magFilter==vk::Filter::eLinear&&linear.minFilter==vk::Filter::eLinear,"ordinary colors retain bilinear filtering");
-  check(linear.mipmapMode==(strided?vk::SamplerMipmapMode::eNearest:vk::SamplerMipmapMode::eLinear)&&linear.anisotropyEnable,"ordinary colors retain supported filtering and anisotropy");
+  check(linear.mipmapMode==(strided?vk::SamplerMipmapMode::eNearest:vk::SamplerMipmapMode::eLinear)&&linear.anisotropyEnable==!strided,"ordinary colors retain supported filtering and anisotropy (strided: one level, none)");
   for(auto format: {SCE_GXM_TEXTURE_BASE_FORMAT_F32,SCE_GXM_TEXTURE_BASE_FORMAT_F32M,SCE_GXM_TEXTURE_BASE_FORMAT_F32F32}){
    SceGxmTexture data=color;data.set_format(format);int pointIndex=cache.cache_and_bind_sampler(data);auto point=cache.info(pointIndex);
    check(pointIndex!=colorIndex,"unfilterable guest format cannot reuse a color sampler");
@@ -162,17 +162,17 @@ int main(){
   check(i.minLod==6.0f&&i.maxLod==VK_LOD_CLAMP_NONE,"LOD limits");
  }
  {
-  // normalize_mode == 0: texel unit coordinates; the shader scales them when it has the texture viewport
+  // normalize_mode == 0: texel unit coordinates always go through an unnormalizedCoordinates sampler (the in-shader texture
+  // viewport that scaled them was removed in 05d691498)
   VKTextureCache c;SceGxmTexture n;SceGxmTexture u;u.normalize_mode=0;u.mip_filter=1;u.lod_bias=39;u.lod_min0=1;
   int in=c.cache_and_bind_sampler(n),iu=c.cache_and_bind_sampler(u);
   auto i=c.info(iu);
   check(in!=iu,"unnormalized textures do not share the normalized sampler");
-  check(!i.unnormalizedCoordinates&&i.minLod==0&&i.maxLod==0&&i.mipLodBias==0&&i.mipmapMode==vk::SamplerMipmapMode::eNearest,"unnormalized texture, coordinates scaled by the shader: no mips");
-  c.state.features.use_texture_viewport=false;
-  VKTextureCache d;d.state.features.use_texture_viewport=false;
+  check(i.unnormalizedCoordinates&&i.minLod==0&&i.maxLod==0&&i.mipLodBias==0&&i.mipmapMode==vk::SamplerMipmapMode::eNearest,"unnormalized texture: unnormalized sampler, no mips");
+  VKTextureCache d;
   SceGxmTexture w=u;w.min_filter=0;w.mag_filter=1;w.uaddr_mode=SCE_GXM_TEXTURE_ADDR_REPEAT;w.vaddr_mode=SCE_GXM_TEXTURE_ADDR_MIRROR;
   auto k=d.info(d.cache_and_bind_sampler(w));
-  check(k.unnormalizedCoordinates&&k.minLod==0&&k.maxLod==0,"without the texture viewport the sampler is unnormalized");
+  check(k.unnormalizedCoordinates&&k.minLod==0&&k.maxLod==0,"filters and address modes do not change the unnormalized sampler");
   check(k.minFilter==k.magFilter,"unnormalized sampler needs equal filters");
   check(k.addressModeU==vk::SamplerAddressMode::eClampToEdge&&k.addressModeV==vk::SamplerAddressMode::eClampToEdge,"unnormalized sampler only clamps");
   check(!k.anisotropyEnable,"unnormalized sampler has no anisotropy");
@@ -183,6 +183,8 @@ int main(){
   check(i.anisotropyEnable&&i.maxAnisotropy==4.0f,"anisotropy is limited by the device");
   VKTextureCache d;d.state.sampler_support.anisotropy=false;
   check(!d.info(d.cache_and_bind_sampler(t)).anisotropyEnable,"no anisotropy without the device feature");
+  VKTextureCache e;SceGxmTexture lut;lut.mip_count=0;int mipped=e.cache_and_bind_sampler(t);int single=e.cache_and_bind_sampler(lut);
+  check(single!=mipped&&!e.info(single).anisotropyEnable&&e.info(mipped).anisotropyEnable,"single-level textures (LUTs) never get anisotropy and do not share the mipped sampler (B162)");
  }
  printf("%d checks, %d failures\n",checks,failures);return !!failures;
 }

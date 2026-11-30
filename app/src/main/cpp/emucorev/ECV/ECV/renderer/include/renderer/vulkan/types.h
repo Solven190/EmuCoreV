@@ -210,7 +210,9 @@ struct MappedMemory {
     std::variant<ExternalBuffer, vkutil::Buffer> buffer_impl;
     vk::Buffer buffer;
     uint32_t size;
-    uint64_t buffer_address;
+    uint64_t buffer_address; // device address of the guest range's first byte
+    // offset of the guest range's first byte inside `buffer` (the zero-copy mappings place it so that guest and host pages line up)
+    uint32_t buffer_offset = 0;
 };
 
 enum struct BufferType {
