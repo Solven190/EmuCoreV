@@ -962,6 +962,15 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             vkutil::sync::config().observe_samples |= std::getenv("ECV_SYNC_OBSERVE") != nullptr || vkutil::sync::config().log_hazards;
 #endif
             gpu_forced = forced;
+#ifndef NDEBUG
+            if (forced.sync_compile) {
+                pipeline_cache.set_async_compilation(false); // a config value set before init (VKState::set_async_compilation) is overridden here
+                LOG_WARN("GPU paths: forced sync-compile: async pipeline compilation off (lab)");
+#if ECV_ORACLE && defined(__ANDROID__)
+                __android_log_print(ANDROID_LOG_INFO, "ECVLAB", "paths sync_compile=1");
+#endif
+            }
+#endif
             gpu_strategy = choose_strategy(gpu_caps, forced);
             // apply the table: the existing renderer paths follow the strategy instead of their own ad-hoc probes
             // ROAA stays on for the dynamic path too (it makes the pipeline blend state coherent); only the input-attachment / copy rungs turn it off
@@ -974,6 +983,9 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             // USSE buffer stores need the stage's stores-and-atomics feature (the translator drops a store the device cannot run)
             features.support_vertex_stores = gpu_caps.vertex_stores_and_atomics;
             features.support_fragment_stores = gpu_caps.fragment_stores_and_atomics;
+            // the GXM mask bit (one per sample, written by mask update programs, tested by every fragment of the scene) is a storage
+            // image the fragment stage writes
+            features.use_mask_bit = gpu_caps.fragment_stores_and_atomics;
             support_ext_dyn_state = gpu_strategy.extended_dynamic_state;
             use_extended_dynamic_state = support_ext_dyn_state;
             use_copy_snapshot = gpu_strategy.fbfetch == FbFetchPath::CopySnapshot;
@@ -1374,7 +1386,7 @@ static void select_mapping_method(VKState &s, const Config &cfg) {
 // build next to the B025 result. Never a vendor/device-name decision.
 static void verify_local_read_road(VKState &s) {
     namespace st = renderer::vulkan::selftest;
-    constexpr int test_version = 2; // bump when the test or its shaders change
+    constexpr int test_version = 3; // bump when the test or its shaders change (3: the overlap run of small fully overlapping quads)
     fs::path flag_dir = s.vita_fs_path;
     if (!flag_dir.has_filename())
         flag_dir = flag_dir.parent_path();
@@ -1424,8 +1436,13 @@ static void verify_local_read_road(VKState &s) {
         } catch (...) {
         }
     }
-    LOG_WARN("Local-read framebuffer-fetch self-test (dynamic rendering road): {} (source {}); mismatch in-pass raw {:.5f} float {:.5f} rgba8 {:.5f} one-draw batch {:.5f} split {:.5f}, {:.0f} ms {}",
-        st::to_string(result), source, report.mismatch_inplace_raw, report.mismatch_inplace_float, report.mismatch_inplace_rgba8, report.mismatch_batch, report.mismatch_split, report.ms, report.note);
+    LOG_WARN("Local-read framebuffer-fetch self-test (dynamic rendering road): {} (source {}); mismatch in-pass raw {:.5f} float {:.5f} rgba8 {:.5f} one-draw batch {:.5f} (overlap {:.5f}, rgba8 {:.5f}) split {:.5f}, {:.0f} ms {}",
+        st::to_string(result), source, report.mismatch_inplace_raw, report.mismatch_inplace_float, report.mismatch_inplace_rgba8, report.mismatch_batch, report.mismatch_overlap, report.mismatch_overlap8, report.mismatch_split, report.ms, report.note);
+#if ECV_ORACLE && defined(__ANDROID__)
+    // own key prefix: the lab merges every `paths` line of a run into one table (the VkRenderPass road's self-test line uses the plain keys)
+    __android_log_print(ANDROID_LOG_INFO, "ECVLAB", "paths localread_selftest=%s localread_source=%s localread_mismatch_raw=%.5f localread_mismatch_rgba8=%.5f localread_mismatch_batch=%.5f localread_mismatch_overlap=%.5f localread_overlap8=%.5f localread_mismatch_split=%.5f",
+        st::to_string(result), source, report.mismatch_inplace_raw, report.mismatch_inplace_rgba8, report.mismatch_batch, report.mismatch_overlap, report.mismatch_overlap8, report.mismatch_split);
+#endif
     if (result == st::Result::Pass)
         return;
     // the device keeps the dynamic rendering extensions enabled (unused); render pass 2 / depth-stencil resolve were not removed on this road
@@ -1448,7 +1465,7 @@ static void verify_local_read_road(VKState &s) {
 // <files dir>/fbfetch-selftest.cache so the test runs once per driver update. Never a vendor/device-name decision.
 static void select_fbfetch_split(VKState &s) {
     namespace st = renderer::vulkan::selftest;
-    constexpr int test_version = 4; // bump when the test or its shaders change (3: the cache also keeps the one-draw order verdict; 4: the
+    constexpr int test_version = 5; // bump when the test or its shaders change (5: the overlap run; 3: the cache also keeps the one-draw order verdict; 4: the
     // result line is the draw-to-draw verdict alone, the one-draw order verdict decides the per-primitive serialisation)
     fs::path flag_dir = s.vita_fs_path;
     if (!flag_dir.has_filename())
@@ -1508,6 +1525,8 @@ static void select_fbfetch_split(VKState &s) {
             in.queue = s.general_queue;
             in.queue_family = s.general_family_index;
             in.render_pass = s.pipeline_cache.retrieve_render_pass(vk::Format::eR16G16B16A16Sfloat, true, true, true, false, false, true);
+            // the overlap run also on the pass of an RGBA8 surface (no raw attachment): most guest surfaces are RGBA8
+            in.render_pass_color8 = s.pipeline_cache.retrieve_render_pass(vk::Format::eR8G8B8A8Unorm, true, true, true, false, false, false);
             in.depth_stencil_format = s.deep_stencil_use;
             in.rasterization_order_access = s.pipeline_cache.uses_coherent_framebuffer_fetch();
             report = st::run_fbfetch_selftest(in);
@@ -1560,11 +1579,11 @@ static void select_fbfetch_split(VKState &s) {
         publish_gpu_paths(s);
         LOG_WARN("fbfetch: self-test reference path disagrees with the model (mismatch_split {:.5f}): switching to the copy-snapshot rung", report.mismatch_split);
     }
-    LOG_WARN("Framebuffer-fetch self-test: {} (source {}), split between consecutive fetching draws = {}, primitives of one draw serialised = {}; mismatch in-pass raw {:.5f} float {:.5f} one-draw batch {:.5f} split {:.5f}, {:.0f} ms {}",
-        st::to_string(result), source, s.features.split_fbfetch_between_draws, s.features.serialize_fbfetch_primitives, report.mismatch_inplace_raw, report.mismatch_inplace_float, report.mismatch_batch, report.mismatch_split, report.ms, report.note);
+    LOG_WARN("Framebuffer-fetch self-test: {} (source {}), split between consecutive fetching draws = {}, primitives of one draw serialised = {}; mismatch in-pass raw {:.5f} float {:.5f} one-draw batch {:.5f} (overlap {:.5f}, rgba8 {:.5f}) split {:.5f}, {:.0f} ms {}",
+        st::to_string(result), source, s.features.split_fbfetch_between_draws, s.features.serialize_fbfetch_primitives, report.mismatch_inplace_raw, report.mismatch_inplace_float, report.mismatch_batch, report.mismatch_overlap, report.mismatch_overlap8, report.mismatch_split, report.ms, report.note);
 #if ECV_ORACLE && defined(__ANDROID__)
-    __android_log_print(ANDROID_LOG_INFO, "ECVLAB", "paths fbfetch=%s fbfetch_split=%d fbfetch_serial=%d selftest=%s source=%s mismatch_raw=%.5f mismatch_float=%.5f mismatch_batch=%.5f mismatch_split=%.5f ms=%.0f", s.pipeline_cache.uses_coherent_framebuffer_fetch() ? "roaa" : "input-attachment",
-        s.features.split_fbfetch_between_draws ? 1 : 0, s.features.serialize_fbfetch_primitives ? 1 : 0, st::to_string(result), source, report.mismatch_inplace_raw, report.mismatch_inplace_float, report.mismatch_batch, report.mismatch_split, report.ms);
+    __android_log_print(ANDROID_LOG_INFO, "ECVLAB", "paths fbfetch=%s fbfetch_split=%d fbfetch_serial=%d selftest=%s source=%s mismatch_raw=%.5f mismatch_float=%.5f mismatch_batch=%.5f mismatch_overlap=%.5f overlap8=%.5f mismatch_split=%.5f ms=%.0f", s.pipeline_cache.uses_coherent_framebuffer_fetch() ? "roaa" : "input-attachment",
+        s.features.split_fbfetch_between_draws ? 1 : 0, s.features.serialize_fbfetch_primitives ? 1 : 0, st::to_string(result), source, report.mismatch_inplace_raw, report.mismatch_inplace_float, report.mismatch_batch, report.mismatch_overlap, report.mismatch_overlap8, report.mismatch_split, report.ms);
 #endif
 }
 
@@ -2659,6 +2678,12 @@ int VKState::get_max_2d_texture_width() {
 }
 
 void VKState::set_async_compilation(bool enable) {
+#ifndef NDEBUG
+    // lab tier bisect (flag file ecv-force-path-sync-compile, ECV_FORCE_PATHS=sync-compile): every pipeline compiles on the render thread,
+    // so no draw is skipped while its pipeline compiles (prof SK_PIPELINE_PENDING); the config value is ignored
+    if (gpu_forced.sync_compile)
+        enable = false;
+#endif
     pipeline_cache.set_async_compilation(enable);
 }
 
@@ -2888,9 +2913,33 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
     if (it != trapped_buffers.end()) {
         // must check if everything match
         TrappedBuffer &buffer = it->second;
-        if (!buffer.dirty && buffer.size >= size)
-            // nothing to change
+        if (!buffer.dirty->load(std::memory_order_acquire) && buffer.size >= size) {
+            // the protected pages are unchanged; the partial edge pages are not protected (a guest write there raises no
+            // fault): bring them up to date in the mirror
+            const Address end = addr + buffer.size;
+            bool edge_changed = false;
+            const auto refresh = [&](Address begin, Address finish) {
+                if (begin >= finish)
+                    return;
+                const uint8_t *guest = Ptr<uint8_t>(begin).get(mem);
+                uint8_t *mirror = buffer.mapped_location + (begin - addr);
+                if (memcmp(mirror, guest, finish - begin) != 0) {
+                    memcpy(mirror, guest, finish - begin);
+                    edge_changed = true;
+                }
+            };
+            if (buffer.mapped_location) {
+                if (buffer.protect_begin >= buffer.protect_end) {
+                    refresh(addr, end);
+                } else {
+                    refresh(addr, std::min(buffer.protect_begin, end));
+                    refresh(std::max(buffer.protect_end, addr), end);
+                }
+            }
+            if (edge_changed)
+                buffer.extra = ~0; // derived from the content (max index)
             return &it->second;
+        }
     } else {
         it = trapped_buffers.emplace(std::piecewise_construct, std::forward_as_tuple(addr), std::forward_as_tuple()).first;
         is_new = true;
@@ -2901,14 +2950,14 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
         auto next_it = it;
         next_it++;
         while (next_it != trapped_buffers.end() && next_it->first < addr + size) {
-            if (next_it->second.dirty)
+            if (next_it->second.dirty->load(std::memory_order_acquire))
                 next_it = trapped_buffers.erase(next_it);
             else
                 next_it++;
         }
     }
     it->second.size = size;
-    it->second.dirty = false;
+    it->second.dirty->store(false, std::memory_order_release);
     it->second.extra = ~0;
 
     if (is_new) {
@@ -2932,10 +2981,14 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
         aligned_addr = align(addr, KiB(4));
         aligned_size = align_down(addr + size - aligned_addr, KiB(4));
     }
-    add_protect(mem, aligned_addr, aligned_size, MemPerm::ReadOnly, [it](Address addr, bool write) {
-        it->second.dirty = true;
-        return true;
-    });
+    it->second.protect_begin = aligned_size != 0 ? aligned_addr : 0;
+    it->second.protect_end = aligned_size != 0 ? aligned_addr + aligned_size : 0;
+    if (aligned_size != 0) {
+        add_protect(mem, aligned_addr, aligned_size, MemPerm::ReadOnly, [dirty = it->second.dirty](Address addr, bool write) {
+            dirty->store(true, std::memory_order_release);
+            return true;
+        });
+    }
 
     // copy back the data as it was non-existent or dirty
     memcpy(it->second.mapped_location, Ptr<void>(addr).get(mem), size);

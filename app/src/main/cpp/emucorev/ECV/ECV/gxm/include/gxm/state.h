@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <gxm/ring_reuse.h>
 #include <gxm/types.h>
 #include <mem/ptr.h>
 #include <renderer/gxm_types.h>
@@ -27,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -89,8 +91,21 @@ struct VertexProgramInfo {
     uint64_t key_hash = 0;
 };
 
+// Per-context rasteriser state the firmware keeps in its context words but no renderer path consumes yet (W buffer, W clamp,
+// line last pixel). Host only: not part of the save-state layout of GxmContextState.
+// libgxm 3.74 context initialisation (0x8100ecf4): W clamp enabled (control word 0x8000), W clamp value 0x3727C5AC (1e-5)
+struct GxmContextHwState {
+    uint32_t w_buffer_mode = 0;
+    uint32_t w_clamp_mode = 0x8000u;
+    float w_clamp_value = 1e-5f;
+    uint32_t front_line_fill_last_pixel = 0;
+    uint32_t back_line_fill_last_pixel = 0;
+};
+
 struct GxmState {
     SceGxmInitializeParams params;
+    std::unordered_map<Address, GxmContextHwState> context_hw_state;
+    std::mutex context_hw_state_mutex;
 
     renderer::SnapshotGate display_snapshot_gate;
     Queue<DisplayCallback> display_queue;
@@ -113,12 +128,16 @@ struct GxmState {
     std::unordered_set<SceGxmSyncObject *> sync_objects;
 
     std::map<Address, MemoryMapInfo> memory_mapped_regions;
+    // sceGxmMapMemory / UnmapMemory (any guest thread) against the readers on the drawing threads
+    mutable std::shared_mutex memory_mapped_regions_mutex;
     std::mutex callback_lock;
     // Guards the deferred contexts map and every deferred context's command-list ranges: deferred
     // contexts record (and recycle) command lists on game worker threads while another thread runs
     // sceGxmExecuteCommandList, which looks lists up across all deferred contexts and copies them.
     std::recursive_mutex command_lists_mutex;
     std::unordered_map<SceGxmContext *, Address> immediate_contexts;
+    // per immediate context (guest address): which scene each part of its default uniform rings was given to (gxm/ring_reuse.h)
+    std::unordered_map<Address, gxm::ContextRingReuse> ring_reuse;
     Address last_immediate_context = 0;
     std::unordered_map<SceGxmContext *, Address> deferred_contexts;
     std::unordered_map<SceGxmRenderTarget *, Address> render_targets;
@@ -145,7 +164,10 @@ struct GxmState {
             sync_objects.clear();
         }
 
-        memory_mapped_regions.clear();
+        {
+            const std::unique_lock lock(memory_mapped_regions_mutex);
+            memory_mapped_regions.clear();
+        }
         display_queue.reset();
         // A restore that never restarted the queue must not replay into the next process (B151).
         restored_display_queue.clear();

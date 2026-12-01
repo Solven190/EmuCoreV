@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
+import com.sbro.emucorev.nativeui.ShellTextDirection
 import com.sbro.emucorev.nativeui.shellTypeface
 import java.io.File
 
@@ -22,6 +23,8 @@ class ShellRow(
     val width: Float,
     val height: Float,
     val selectable: Boolean = true,
+    /** A PAF slidebar row with this value (0..1); negative = none. */
+    val slider: Float = -1f,
 )
 
 class ShellPage(
@@ -33,7 +36,16 @@ class ShellPage(
     val listRect: FloatArray,
     val rows: List<ShellRow>,
     val focus: Int = -1,
+    /** The page has the options corner button (triangle): [ShellApp.onRow] gets [OPTIONS_ROW]. */
+    val options: Boolean = false,
 )
+
+/** [ShellApp.onRow] codes besides row indices (app_screen.h kOptionsRow / kSliderRowBase, shell.cpp kAppPopupRowBase). */
+const val OPTIONS_ROW = -2
+/** A slider row moved: SLIDER_ROW_BASE - value in thousandths. */
+const val SLIDER_ROW_BASE = -1000
+/** A popup list item was chosen: POPUP_ROW_BASE - item index. */
+const val POPUP_ROW_BASE = -3000
 
 enum class ShellTransition(val code: Int) { NONE(0), PUSH(1), POP(2), REPLACE(3), OPEN(4), RESTORE(5) }
 
@@ -47,6 +59,11 @@ interface ShellAppHost {
     fun formatSize(bytes: Long): String
     fun texture(id: Int): Bitmap?
     fun playSound(id: Int)
+    /**
+     * Opens the PAF popup list (paf common popup list type 3) over the page, pointing at [row] or at the
+     * options button ([OPTIONS_ROW]); a choice comes back as [ShellApp.onRow] with [POPUP_ROW_BASE] - index.
+     */
+    fun popup(labels: List<String>, row: Int, minWidth: Float = 0f, focus: Int = -1)
 }
 
 /** A full-screen application started from its LiveArea gate (Start). */
@@ -82,26 +99,42 @@ class PafText(resources: File) {
     fun paint(size: Float, bold: Boolean = false, color: Int = Color.WHITE, shadow: Boolean = false) =
         TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = color
-            textSize = size * SIZE_SCALE
-            typeface = if (bold) this@PafText.bold else regular
+            textSize = size * SIZE_SCALE * (if (ShellTextOptions.larger) ShellTextOptions.LARGER_SCALE else 1f)
+            typeface = if (bold || ShellTextOptions.bold) this@PafText.bold else regular
             if (shadow) setShadowLayer(1.6f, 0f, 1.2f, 0xC0000000.toInt())
         }
 
-    /** Draws single-line text left-aligned, vertically centred on [centerY], ellipsized. */
+    /**
+     * Draws single-line text vertically centred on [centerY], ellipsized, in the box [x, x + width]
+     * (LEFT), [x - width, x] (RIGHT) or centred on x. In a right-to-left UI language the start and
+     * end sides of the box swap and the text is bidi-isolated.
+     */
     fun line(canvas: Canvas, text: String, x: Float, centerY: Float, width: Float, paint: TextPaint,
         align: Paint.Align = Paint.Align.LEFT) {
-        val fitted = TextUtils.ellipsize(text, paint, width, TextUtils.TruncateAt.END).toString()
+        val fitted = ShellTextDirection.bidi(TextUtils.ellipsize(text, paint, width, TextUtils.TruncateAt.END).toString())
         val w = paint.measureText(fitted)
+        val rtl = ShellTextDirection.isRtl()
         val left = when (align) {
             Paint.Align.CENTER -> x - w * .5f
-            Paint.Align.RIGHT -> x - w
-            else -> x
+            Paint.Align.RIGHT -> if (rtl) x - width else x - w
+            else -> if (rtl) x + width - w else x
         }
         val baseline = centerY - (paint.descent() + paint.ascent()) * .5f
         canvas.drawText(fitted, left, baseline, paint)
     }
 
     companion object { const val SIZE_SCALE = 19f / 18f }
+}
+
+/**
+ * Settings > Accessibility > Larger Text / Bold Text (/CONFIG/ACCESSIBILITY/large_text, bold_text)
+ * for the text the shell applications draw. The larger scale is PROVISIONAL (the PAF factor is not
+ * recovered).
+ */
+object ShellTextOptions {
+    @Volatile var larger = false
+    @Volatile var bold = false
+    const val LARGER_SCALE = 1.15f
 }
 
 /** Draws a texture stretched into [dst], as a PAF planeobj without div. */

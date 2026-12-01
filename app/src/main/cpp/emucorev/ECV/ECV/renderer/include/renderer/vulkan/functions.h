@@ -35,8 +35,13 @@ bool create(std::unique_ptr<FragmentProgram> &fp, VKState &state, const SceGxmPr
 void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
     Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config);
 
-void mid_scene_flush(VKContext &context, const SceGxmNotification notification);
+// force_submit: submit the recorded part even without a notification (a default uniform ring segment ends, gxm/ring_reuse.h)
+void mid_scene_flush(VKContext &context, const SceGxmNotification notification, bool force_submit = false);
+// sceGxmBeginSceneEx: the next scene (its surface: store_depth) starts with the content of the load surface (load_depth)
+void scene_depth_stencil_load(VKContext &context, Address load_depth, Address store_depth);
 void new_frame(VKContext &context);
+// submits the colour transfers recorded on the GPU since the last submit (their completion is queued after this)
+void submit_recorded_transfers(VKState &state);
 void signal_sync_object(VKState &state, SceGxmSyncObject *sync_object, uint32_t timestamp);
 
 void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const FeatureState &features);

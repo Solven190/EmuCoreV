@@ -105,11 +105,13 @@ class BundledImages(
 
     /**
      * Translations for firmware LiveArea texts (system applications) used when
-     * a template has no live item for the system language and falls back to
-     * English, keyed by the English text.
+     * the UI language is none of the Vita's (its LiveArea items are then the
+     * English ones, [VitaLanguage]), keyed by the English text.
      */
     var liveAreaFallbackTexts: Map<String, String> = emptyMap()
-    private var liveItemsFellBack = false
+
+    /** Labels of the Home options (image id -> localized firmware string), set by the shell. */
+    var homeOptionLabels: Map<Int, String> = emptyMap()
     private var lockTextColor: Int? = null
     private var lockDefaultColors: IntArray? = null
 
@@ -162,9 +164,31 @@ class BundledImages(
         listOf("53e25bfa", "301ef5d2", "3315b17b", "a9315c75").forEach { id ->
             loadTexture(id.toLong(16).toInt(), "images/paf-common-resource/$id.png")
         }
+        // applauncher dialog style 5515d341: base_frame and base_fill planes (Home dialogs); the
+        // popup list items of type 3 (shell.elf FUN_8134513e table 8151ee6c: single / top / middle /
+        // bottom plate, each with its glow); common dialog button style 41b7f005 (bg, glow).
+        listOf("60501e4b", "65fe4933",
+            "8c2646d7", "8cfd89bf", "7717044e", "5bc99fc5", "6d3f263e", "c54cddaa", "a80b82f6", "daed2de8",
+            "74319925", "9b7bed4b",
+            // Popup balloon planes with their pointer (shell.elf tables 8151eda4 / 8151ecfc).
+            "97764502", "8d37c3f6", "a4e24c7b", "581892ba", "4eb6e6dc",
+            // Quick menu (impose_plugin styles): button bg, close button + glow, check box + glow.
+            "3d132ed4", "11c027f5", "f5b88e4a", "23f741a2", "ad721c77",
+            // Busy indicator ball of the waiting dialog (applauncher busyindicator texture).
+            "ba195a37").forEach { id ->
+            loadTexture(id.toLong(16).toInt(), "images/paf-common-resource/$id.png")
+        }
         loadPngResource(STATUS_HOME_ICON, "images/applauncher_plugin/56aebd5f.png")
+        // Quick menu images (impose_plugin): row icons, slider knob and end icons, separator,
+        // gradient, network switch icons, music transport.
+        listOf("8c2e658d", "0a829e02", "375407d1", "407d36fe", "48bebf9f", "9684c4d6", "54db00a6",
+            "68744fc2", "84aeb193", "5dd183bf", "5c34680b", "7937bed4", "3464cf21", "1c76b622", "ffdd8dc3",
+            "cc20a8b7", "5407d026", "c6573aa8", "9aa5cd22", "03e9e310").forEach { id ->
+            loadTexture(id.toLong(16).toInt(), "images/impose_plugin/$id.png")
+        }
         // Application corner button (paf-common corner_button style 35ca8ee7).
-        listOf("fb2979d5", "352ffde1", "c903feec").forEach { id ->
+        // Options corner button (style d7220c5c) icon 4fdb2f08.
+        listOf("fb2979d5", "352ffde1", "c903feec", "4fdb2f08").forEach { id ->
             loadTexture(id.toLong(16).toInt(), "images/paf-common-resource/$id.png")
         }
         listOf(
@@ -407,27 +431,17 @@ class BundledImages(
         }
 
         val backgroundRect = styleSpec.backgroundRect
-        val backgroundOptions = root.children("livearea-background").firstOrNull()
-            ?.children("image").orEmpty().map { element ->
-                LiveAreaBackground(
-                    file = element.directText(),
-                    language = element.children("lang").firstOrNull()?.textContent?.trim().orEmpty(),
-                    isDefault = element.getAttribute("default") == "on",
-                )
-            }.filter { it.file.isNotBlank() }
-        val language = when (Locale.getDefault().language.lowercase(Locale.ROOT)) {
-            "zh" -> "ch"
-            else -> Locale.getDefault().language.lowercase(Locale.ROOT)
-        }
-        val selectedBackground = backgroundOptions.firstOrNull { it.language == language }
-            ?: backgroundOptions.firstOrNull { it.isDefault }
-            ?: backgroundOptions.firstOrNull()
-        val backgroundPair = selectedBackground?.let { uploadAsset(it.file) }
+        val language = VitaLanguage.current()
+        val selectedBackground = LiveAreaItemSelection.chosenImage(
+            root.children("livearea-background").firstOrNull()?.children("image").orEmpty(), language)
+            ?.directText().orEmpty()
+        val backgroundPair = selectedBackground.takeIf { it.isNotBlank() }?.let { uploadAsset(it) }
         val backgroundId = backgroundPair?.first ?: 0
         backgroundPair?.second?.recycle()
 
-        val startupImage = root.children("gate").firstOrNull()
-            ?.children("startup-image")?.firstOrNull()?.directText().orEmpty()
+        val startupImage = LiveAreaItemSelection.chosenImage(
+            root.children("gate").firstOrNull()?.children("startup-image").orEmpty(), language)
+            ?.directText().orEmpty()
         val gatePair = startupImage.takeIf { it.isNotBlank() }
             ?.let { uploadAsset(it) }
         val gateId = gatePair?.first ?: 0
@@ -460,7 +474,8 @@ class BundledImages(
         for (frame in root.children("frame")) {
             val frameId = frame.getAttribute("id")
             val frameRect = styleSpec.frameRects[frameId] ?: continue
-            for (liveItem in localizedLiveItems(frame.children("liveitem"))) {
+            // One liveitem per frame, chosen as the firmware does (LiveAreaItemSelection).
+            for (liveItem in listOfNotNull(LiveAreaItemSelection.shownItem(frame, VitaLanguage.current()))) {
                 var itemImageRect: FloatArray? = null
                 val imageElement = liveItem.children("image").firstOrNull()
                 if (imageElement != null) {
@@ -481,16 +496,30 @@ class BundledImages(
                     val align = textElement.getAttribute("align").ifBlank { "center" }
                     val valign = textElement.getAttribute("valign").ifBlank { "center" }
                     val yOffset = textElement.getAttribute("y").toFloatOrNull() ?: 0f
-                    for (str in textElement.children("str")) {
+                    // System applications' firmware texts (their templates have one item per Vita
+                    // language) in the UI language when the Vita has no such language.
+                    val translate = !VitaLanguage.isVitaLanguage(Locale.getDefault()) &&
+                        liveAreaRoot.startsWith(File(resources, "system-apps").canonicalFile)
+                    val runs = textElement.children("str").mapNotNull { str ->
                         val content = str.textContent.orEmpty().let { text ->
-                            if (liveItemsFellBack) liveAreaFallbackTexts[text.trim()] ?: text else text
+                            if (translate) liveAreaFallbackTexts[text.trim()] ?: text else text
                         }
-                        if (content.isBlank()) continue
-                        val size = str.getAttribute("size").toFloatOrNull() ?: 19.2f
-                        val color = str.getAttribute("color").let {
-                            if (it.isBlank()) Color.WHITE else Color.parseColor(it)
-                        }
-                        val textBitmap = rasterLiveAreaText(content, size)
+                        if (content.isBlank()) return@mapNotNull null
+                        LiveAreaTextRun(
+                            text = content,
+                            size = str.getAttribute("size").toFloatOrNull() ?: 19.2f,
+                            color = str.getAttribute("color").let {
+                                if (it.isBlank()) Color.WHITE else Color.parseColor(it)
+                            },
+                        )
+                    }
+                    // The <str> runs of one <text> follow each other on one line; they are not
+                    // alternatives to draw on top of each other.
+                    if (runs.isNotEmpty()) {
+                        val textBitmap = if (runs.size == 1) rasterLiveAreaText(runs[0].text, runs[0].size)
+                            else rasterLiveAreaRuns(runs)
+                        // One run is tinted by native; several carry their own colours.
+                        val color = if (runs.size == 1) runs[0].color else Color.WHITE
                         try {
                             val image = itemImageRect
                             val rect = if (textElement.getAttribute("origin") == "image" && image != null) {
@@ -557,31 +586,29 @@ class BundledImages(
         return snapshot
     }
 
-    /**
-     * Live items may be duplicated per <lang>: keep the one for the system
-     * language (LiveArea codes; zh = simplified, ch = traditional, pt-br),
-     * else English, else the first; items without <lang> always stay.
-     */
-    private fun localizedLiveItems(items: List<Element>): List<Element> {
-        val tagged = items.filter { it.children("lang").isNotEmpty() }
-        liveItemsFellBack = false
-        if (tagged.isEmpty()) return items
-        val locale = Locale.getDefault()
-        val code = when (val language = locale.language.lowercase(Locale.ROOT)) {
-            "zh" -> if (locale.country in setOf("TW", "HK", "MO") || locale.script == "Hant") "ch" else "zh"
-            "pt" -> if (locale.country == "BR") "pt-br" else "pt"
-            "nb", "nn" -> "no"
-            "in" -> "id"
-            else -> language
+    private class LiveAreaTextRun(val text: String, val size: Float, val color: Int)
+
+    /** Several <str> runs of one <text>, side by side on a shared baseline, in their own colours. */
+    private fun rasterLiveAreaRuns(runs: List<LiveAreaTextRun>): Bitmap {
+        val typeface = shellTypeface(resources, "ltn0", bold = false)
+        val paints = runs.map { run ->
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = run.color
+                textSize = run.size
+                this.typeface = typeface
+            }
         }
-        fun lang(item: Element) = item.children("lang").first().textContent.trim().lowercase(Locale.ROOT)
-        val exact = tagged.firstOrNull { lang(it) == code }
-            ?: tagged.firstOrNull { lang(it) == code.substringBefore('-') }
-        liveItemsFellBack = exact == null
-        val chosen = exact
-            ?: tagged.firstOrNull { lang(it) == "en" }
-            ?: tagged.first()
-        return items.filter { it.children("lang").isEmpty() } + chosen
+        val ascent = paints.maxOf { -it.ascent() }
+        val descent = paints.maxOf { it.descent() }
+        val width = ceil(runs.indices.sumOf { paints[it].measureText(runs[it].text).toDouble() }).toInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(width, ceil(ascent + descent).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        var x = 0f
+        runs.forEachIndexed { index, run ->
+            canvas.drawText(run.text, x, ascent, paints[index])
+            x += paints[index].measureText(run.text)
+        }
+        return bitmap
     }
 
     private fun rasterLiveAreaText(text: String, size: Float): Bitmap {
@@ -597,7 +624,8 @@ class BundledImages(
         return bitmap
     }
 
-    private fun rasterGateStartLabel(text: String): Bitmap {
+    private fun rasterGateStartLabel(label: String): Bitmap {
+        val text = ShellTextDirection.bidi(label)
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = 24f
@@ -616,8 +644,6 @@ class BundledImages(
         return bitmap
     }
 
-    private data class LiveAreaBackground(val file: String, val language: String, val isDefault: Boolean)
-
     private fun rasterCircularChip(icon: Bitmap, mask: Bitmap?): Bitmap {
         val size = 48
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -631,18 +657,47 @@ class BundledImages(
         return out
     }
 
-    private fun rasterSingleLineLabel(text: String, textSizePx: Float, widthPx: Int, heightPx: Int): Bitmap {
+    /**
+     * Popup list item label (paf common style a41017d6, textobj: font_size 28, bold, emboss, white;
+     * the 19/18 firmware font scale of the shell). Emboss = libpaf draw mode 3 (graph text draw
+     * FUN_81092a8e, TextStyle attribute 0xd) through paf/cg/drawobj/basic_emboss.fp: with C the
+     * glyph sample and P the premultiplied samples one offset (uniform sa2) away,
+     * rgb = C.rgb + (P(-1,-1) + P(0,-1) + P(1,-1) - P(-1,1) - P(0,1) - P(1,1)) * 1/6 (literal
+     * 0x3156), alpha = C.a, times the text colour. PROVISIONAL: the offset uniform is taken as one
+     * texel down-positive (its value is set by code not traced).
+     */
+    fun rasterOptionLabel(label: String): Bitmap {
+        val text = ShellTextDirection.bidi(label)
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = textSizePx
+            textSize = 28f * 19f / 18f
             typeface = shellTypeface(resources, "ltn4", bold = true)
-            setShadowLayer(2.0f, 0f, 1.2f, 0xCC000000.toInt())
         }
-        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
-        val baseline = (heightPx.toFloat() - (paint.descent() + paint.ascent())) * 0.5f
-        val x = ((widthPx.toFloat() - paint.measureText(text)) * 0.5f).coerceAtLeast(2f)
-        Canvas(bitmap).drawText(text, x, baseline, paint)
+        val width = ceil(paint.measureText(text)).toInt().coerceIn(1, 760)
+        val height = ceil(paint.descent() - paint.ascent()).toInt() + 2
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).drawText(text, 0f, -paint.ascent(), paint)
+        emboss(bitmap)
         return bitmap
+    }
+
+    // basic_emboss.fp on a white glyph image (premultiplied white = alpha), in place.
+    private fun emboss(bitmap: Bitmap) {
+        val w = bitmap.width
+        val h = bitmap.height
+        val src = IntArray(w * h)
+        bitmap.getPixels(src, 0, w, 0, 0, w, h)
+        fun a(x: Int, y: Int): Int = if (x < 0 || y < 0 || x >= w || y >= h) 0 else src[y * w + x] ushr 24
+        val out = IntArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val alpha = a(x, y)
+            if (alpha == 0) continue
+            val edge = (a(x - 1, y - 1) + a(x, y - 1) + a(x + 1, y - 1) -
+                a(x - 1, y + 1) - a(x, y + 1) - a(x + 1, y + 1)) / 6f
+            val c = (255f + edge).coerceIn(0f, 255f).toInt()
+            out[y * w + x] = (alpha shl 24) or (c shl 16) or (c shl 8) or c
+        }
+        bitmap.setPixels(out, 0, w, 0, 0, w, h)
     }
 
     /**
@@ -650,7 +705,8 @@ class BundledImages(
      * against the emulated SceShell frame: ltn0 29 px, grey 0x50 on the 0xE3
      * balloon, baseline 32 px into a 44 px tall image.
      */
-    fun loadNotificationText(text: String) {
+    fun loadNotificationText(message: String) {
+        val text = ShellTextDirection.bidi(message)
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF505050.toInt()
             textSize = 29f
@@ -666,21 +722,20 @@ class BundledImages(
     }
 
     private fun loadHomeEditLabels() {
-        val isUk = Locale.getDefault().language.lowercase(Locale.ROOT) == "uk"
-        val folderTitle = rasterHomeTitle(if (isUk) "Папка" else "Folder")
-        try { send(FOLDER_LABEL_IMAGE, folderTitle) } finally { folderTitle.recycle() }
+        // A folder's title under its bubble: folders carry the firmware default name (applauncher
+        // ec7f98d1, native_ui_new_folder) and are not renamed here.
+        homeOptionLabels[FOLDER_LABEL_IMAGE]?.let { text ->
+            val folderTitle = rasterHomeTitle(text)
+            try { send(FOLDER_LABEL_IMAGE, folderTitle) } finally { folderTitle.recycle() }
+        }
 
-        val createFolder = rasterSingleLineLabel(
-            if (isUk) "Створити папку" else "Create Folder", 18f, 188, 42)
-        try { send(EDIT_CREATE_FOLDER_LABEL, createFolder) } finally { createFolder.recycle() }
-
-        val ungroup = rasterSingleLineLabel(
-            if (isUk) "Розгрупувати" else "Ungroup", 18f, 188, 42)
-        try { send(EDIT_UNGROUP_LABEL, ungroup) } finally { ungroup.recycle() }
-
-        val done = rasterSingleLineLabel(
-            if (isUk) "Готово" else "Done", 18f, 128, 36)
-        try { send(EDIT_DONE_LABEL, done) } finally { done.recycle() }
+        // Title options (shell.cpp edit_*_label_id): localized firmware strings in the popup list
+        // item label style a41017d6 (paf common: 28 px, bold, emboss, white).
+        for (id in listOf(EDIT_CREATE_FOLDER_LABEL, EDIT_DELETE_LABEL, EDIT_UPDATE_HISTORY_LABEL, EDIT_INFORMATION_LABEL)) {
+            val text = homeOptionLabels[id] ?: continue
+            val label = rasterOptionLabel(text)
+            try { send(id, label) } finally { label.recycle() }
+        }
     }
 
     private class LiveAreaStyleSpec(
@@ -876,14 +931,17 @@ class BundledImages(
             val end = if (line == 1) title.length else wrapped.getLineEnd(line)
             lines += title.substring(wrapped.getLineStart(line), end).trim()
         }
+        // Cut by whole grapheme clusters (never half a surrogate pair, combining mark or emoji).
+        fun ellipsized(line: String): String {
+            val breaks = java.text.BreakIterator.getCharacterInstance(Locale.getDefault()).apply { setText(line) }
+            var end = breaks.last()
+            while (end > 0 && paint.measureText(line.substring(0, end).trimEnd() + ELLIPSIS) > width) end = breaks.previous()
+            return line.substring(0, end.coerceAtLeast(0)).trimEnd() + ELLIPSIS
+        }
         if (lines.size == 2 && (wrapped.lineCount > 2 || paint.measureText(lines[1]) > width)) {
-            var cut = lines[1]
-            while (cut.isNotEmpty() && paint.measureText(cut.trimEnd() + ELLIPSIS) > width) cut = cut.dropLast(1)
-            lines[1] = cut.trimEnd() + ELLIPSIS
+            lines[1] = ellipsized(lines[1])
         } else if (lines.size == 1 && paint.measureText(lines[0]) > width) {
-            var cut = lines[0]
-            while (cut.isNotEmpty() && paint.measureText(cut.trimEnd() + ELLIPSIS) > width) cut = cut.dropLast(1)
-            lines[0] = cut.trimEnd() + ELLIPSIS
+            lines[0] = ellipsized(lines[0])
         }
         val bitmap = Bitmap.createBitmap(
             HOME_LABEL_BITMAP_WIDTH, HOME_LABEL_HEIGHT, Bitmap.Config.ARGB_8888,
@@ -900,6 +958,13 @@ class BundledImages(
         shellTypeface(resources, "ltn0", bold = false)
     }
 
+    /**
+     * Settings > Date & Time > Date Format (SceSystemParamDateFormat: 0 YYYY/MM/DD, 1 DD/MM/YYYY,
+     * 2 MM/DD/YYYY): the lock date puts the day first for DD/MM/YYYY (PROVISIONAL: the firmware's
+     * per-format lock date pattern is not traced).
+     */
+    @Volatile var lockDateFormat = 2
+
     fun updateLockClock(status: DeviceStatusSource.Snapshot) {
         val instant = Instant.ofEpochSecond(status.epochMinute * 60)
         val zone = ZoneId.of(status.timeZoneId)
@@ -910,9 +975,12 @@ class BundledImages(
         val amPmText = if (!status.use24HourClock) {
             DateTimeFormatter.ofPattern("a", locale).withZone(zone).format(instant)
         } else ""
-        // The source lock date is a full month, day, and parenthesized weekday.
-        // Keep the device locale for the translated names while preserving that layout.
-        val dateText = DateTimeFormatter.ofPattern("MMMM d (EEEE)", locale)
+        // The source lock date (English firmware) is a full month, day, and parenthesized weekday;
+        // other languages take the order and punctuation of their own locale for the same fields.
+        val dayFirst = lockDateFormat == 1
+        val datePattern = if (locale.language == "en") (if (dayFirst) "d MMMM (EEEE)" else "MMMM d (EEEE)")
+            else android.text.format.DateFormat.getBestDateTimePattern(locale, if (dayFirst) "dMMMMEEEE" else "MMMMdEEEE")
+        val dateText = DateTimeFormatter.ofPattern(datePattern, locale)
             .withZone(zone).format(instant)
 
         val combinedKey = "$hourText|$minuteText|$amPmText|$dateText"
@@ -1079,8 +1147,9 @@ class BundledImages(
         const val HOME_CHIP_IMAGE_BASE = 40000
         const val FOLDER_LABEL_IMAGE = 45000
         const val EDIT_CREATE_FOLDER_LABEL = 45001
-        const val EDIT_UNGROUP_LABEL = 45002
-        const val EDIT_DONE_LABEL = 45003
+        const val EDIT_DELETE_LABEL = 45004
+        const val EDIT_UPDATE_HISTORY_LABEL = 45005
+        const val EDIT_INFORMATION_LABEL = 45006
         const val NOTIFICATION_TEXT_IMAGE = 45010
         private const val LIVEAREA_IMAGE_BASE = 3000
         private const val LIVEAREA_IMAGE_SLOTS_PER_GAME = 64

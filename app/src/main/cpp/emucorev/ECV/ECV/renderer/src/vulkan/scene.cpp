@@ -23,6 +23,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <span>
 #include <vector>
@@ -186,7 +187,7 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
     }
 }
 
-void mid_scene_flush(VKContext &context, const SceGxmNotification notification) {
+void mid_scene_flush(VKContext &context, const SceGxmNotification notification, bool force_submit) {
     // two cases :
     // notification.addr is 0: this means that the mid scene flush must be used as a barrier in the renderpass
     // notification.addr is not 0: this means the app is waiting for this part to be finished to re-use the resources
@@ -217,7 +218,7 @@ void mid_scene_flush(VKContext &context, const SceGxmNotification notification) 
 
     if (restart_render_pass) {
         SceGxmNotification empty_notification = { Ptr<uint32_t>(0), 0 };
-        const bool submit = notification.address.address() != 0;
+        const bool submit = force_submit || notification.address.address() != 0;
         context.stop_recording(notification, empty_notification, submit);
         context.start_recording();
         context.scene_timestamp++;
@@ -662,6 +663,59 @@ static void fbfetch_self_dependency(VKContext &context) {
 #endif
 }
 
+// GXM mask bit (features.use_mask_bit). The mask image is written by mask update draws (fragment stage storage writes) and read
+// by the draws of a masked scene: between them the pass instance ends and a barrier orders the accesses (a storage image access
+// has no rasterisation order). The restarted instance loads the depth/stencil (the scene-begin clear must not run twice).
+static void mask_barrier_outside_pass(VKContext &context, vk::PipelineStageFlags src_stage, vk::AccessFlags src_access) {
+    vk::ImageMemoryBarrier barrier{
+        .srcAccessMask = src_access,
+        .dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite,
+        .oldLayout = vk::ImageLayout::eGeneral,
+        .newLayout = vk::ImageLayout::eGeneral,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = context.mask_image->image,
+        .subresourceRange = vkutil::color_subresource_range
+    };
+    context.render_cmd.pipelineBarrier(src_stage, vk::PipelineStageFlagBits::eFragmentShader, {}, {}, {}, barrier);
+}
+
+static void restart_pass_for_mask(VKContext &context, const std::function<void()> &between) {
+    const bool was_in_pass = context.in_renderpass;
+    const auto scene_dyn_pass = context.dyn_pass;
+    if (was_in_pass) {
+        context.dyn_pass.depth_load = context.dyn_pass.stencil_load = true;
+        context.stop_render_pass();
+    }
+    between();
+    if (was_in_pass) {
+        context.start_render_pass();
+        context.dyn_pass = scene_dyn_pass;
+    }
+}
+
+// The scene's mask starts at the depth/stencil surface's background mask: cleared once the scene first needs it
+static void prepare_mask(VKContext &context) {
+    restart_pass_for_mask(context, [&] {
+        const float value = context.mask_background ? 1.0f : 0.0f;
+        vk::ImageMemoryBarrier to_clear{
+            .srcAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite,
+            .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = context.mask_image->image,
+            .subresourceRange = vkutil::color_subresource_range
+        };
+        context.render_cmd.pipelineBarrier(vk::PipelineStageFlagBits::eFragmentShader, vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, to_clear);
+        const vk::ClearColorValue clear{ std::array<float, 4>{ value, value, value, value } };
+        context.render_cmd.clearColorImage(context.mask_image->image, vk::ImageLayout::eGeneral, clear, vkutil::color_subresource_range);
+        mask_barrier_outside_pass(context, vk::PipelineStageFlagBits::eTransfer, vk::AccessFlagBits::eTransferWrite);
+    });
+    context.mask_initialised = true;
+}
+
 void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
     Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config) {
 #if ECV_ORACLE
@@ -697,7 +751,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         return;
     }
 
-    // the mask bit is not emulated here, so a mask-update program would just paint writing_mask over the whole target (gl/draw.cpp skips these too)
+    // without the mask bit (a device without fragment stores) a mask-update program would just paint writing_mask over the whole target
     if (!context.state.features.use_mask_bit && frag_program->is_maskupdate) {
 #if ECV_LAB_PROF
         prof_draw(prof::SK_MASK_UPDATE);
@@ -768,6 +822,23 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.stop_render_pass();
         context.start_render_pass();
         context.dyn_pass = scene_dyn_pass;
+    }
+
+    bool draws_mask_update = false;
+    if (context.state.features.use_mask_bit && context.mask_image) {
+        draws_mask_update = frag_program->is_maskupdate;
+        if ((draws_mask_update || context.mask_active) && !context.mask_initialised)
+            prepare_mask(context);
+        // the value a mask update draw writes is selected by the front stencil function (NEVER clears, ALWAYS sets), whichever was
+        // set first, the program or the function
+        if (draws_mask_update)
+            context.record.writing_mask = context.record.front_stencil_state_op.func == SCE_GXM_STENCIL_FUNC_NEVER ? 0.0f : 1.0f;
+        // a mask update draw writes the mask, every other draw of a masked scene is tested against it
+        const bool mask_test = context.mask_active && !draws_mask_update;
+        if (context.record.mask_test != mask_test) {
+            context.record.mask_test = mask_test;
+            context.refresh_pipeline = true;
+        }
     }
 
     if (!context.in_renderpass)
@@ -1022,6 +1093,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     vert_ublock.z_scale = context.record.z_scale;
     vert_ublock.point_size = raster::point_size(context.record.line_width, context.state.res_multiplier, context.state.gpu_caps.large_points,
         context.state.gpu_caps.max_point_size);
+    vert_ublock.w_clamp = context.record.w_clamp_off ? 0.0f : context.w_clamp_value;
     vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
     vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
 
@@ -1169,7 +1241,14 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     // input-attachment rung (features.serialize_fbfetch_primitives, renderer.cpp select_fbfetch_split), the draw is issued one primitive at a
     // time (per instance) with the in-pass self-dependency between them, the barrier that orders consecutive draws. Strips go as two-triangle
     // sub-strips from an even index (winding kept; the pair shares an edge), fans whole (every sub-range would change the centre vertex).
-    const bool serialize_prims = context.state.features.serialize_fbfetch_primitives && context.state.features.direct_fragcolor
+#if ECV_LAB_PROF
+    // lab (host replay): issue every fetching draw one primitive at a time in REVERSE order. The picture changes exactly where a fetching
+    // draw's result depends on the order of its own overlapping primitives, i.e. where a fetch rung without an in-draw order guarantee races.
+    const bool prof_reverse_fetch = prof::fetch_order_reverse();
+#else
+    constexpr bool prof_reverse_fetch = false;
+#endif
+    const bool serialize_prims = (context.state.features.serialize_fbfetch_primitives || prof_reverse_fetch) && context.state.features.direct_fragcolor
         && fragment_program_gxp.is_frag_color_used() && context.in_renderpass
         && !(context.shell_fetch_snapshot && !context.ms_scene.active); // a snapshot input holds the pre-draw pixels whatever the order
     bool prims_issued = false; // a serialised draw orders every sub-draw after the first one (also across facings, brush and clip repeats)
@@ -1195,7 +1274,8 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             return;
         }
         LOG_INFO_ONCE("Framebuffer fetch without in-draw order: fetching draws are issued one primitive at a time");
-        for (uint32_t inst = 0; inst < instance_count; inst++) {
+        for (uint32_t n = 0; n < instance_count; n++) {
+            const uint32_t inst = prof_reverse_fetch ? instance_count - 1 - n : n;
             if (step == 0) {
                 if (prims_issued)
                     fbfetch_self_dependency(context);
@@ -1206,7 +1286,9 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 #endif
                 continue;
             }
-            for (uint32_t i = 0; i + min_size <= total; i += step) {
+            const uint32_t last = total >= min_size ? (total - min_size) / step * step : 0;
+            for (uint32_t k = 0; k * step + min_size <= total; k++) {
+                const uint32_t i = prof_reverse_fetch ? last - k * step : k * step;
                 if (prims_issued)
                     fbfetch_self_dependency(context);
                 prims_issued = true;
@@ -1278,6 +1360,14 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     context.collect_buffer_stores(mem);
     context.vertex_uniform_storage_allocated = false;
     context.fragment_uniform_storage_allocated = false;
+
+    if (draws_mask_update) {
+        // the following draws see what this one wrote into the mask
+        context.mask_active = true;
+        restart_pass_for_mask(context, [&] {
+            mask_barrier_outside_pass(context, vk::PipelineStageFlagBits::eFragmentShader, vk::AccessFlagBits::eShaderWrite);
+        });
+    }
 }
 
 } // namespace renderer::vulkan

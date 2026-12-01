@@ -31,7 +31,9 @@
 #include <renderer/vulkan/texture_memory.h>
 #include <renderer/vulkan/yuv_convert.h>
 #include <renderer/vulkan/vertex_stream.h>
+#include <atomic>
 #include <chrono>
+#include <memory>
 #include <unordered_map>
 #include <vkutil/objects.h>
 
@@ -223,12 +225,17 @@ enum struct BufferType {
 };
 
 struct TrappedBuffer {
-    uint32_t size;
+    uint32_t size = 0;
     // used by the index buffer to keep the max index
-    uint32_t extra;
-    // no need for it to be atomic
-    bool dirty = false;
-    uint8_t *mapped_location;
+    uint32_t extra = ~0u;
+    // set by the write-protection callback (guest thread, fault handler) and read by the render thread. Shared with the
+    // callback so that a protection outliving this entry (erased / cleared map) never writes freed memory.
+    std::shared_ptr<std::atomic<bool>> dirty = std::make_shared<std::atomic<bool>>(false);
+    uint8_t *mapped_location = nullptr;
+    // the write-protected part [protect_begin, protect_end); the bytes of the buffer outside it (partial edge pages) are
+    // compared with the mirror on every access instead
+    Address protect_begin = 0;
+    Address protect_end = 0;
 
     TrappedBuffer() {}
 };
@@ -358,6 +365,10 @@ struct VKContext : public renderer::Context {
     vkutil::HostRingBuffer fragment_uniform_stream_ring_buffer;
     vkutil::HostRingBuffer vertex_info_uniform_buffer;
     vkutil::HostRingBuffer fragment_info_uniform_buffer;
+    std::array<vkutil::HostRingBuffer *, 6> host_ring_buffers() {
+        return { &vertex_stream_ring_buffer, &index_stream_ring_buffer, &vertex_uniform_stream_ring_buffer, &fragment_uniform_stream_ring_buffer,
+            &vertex_info_uniform_buffer, &fragment_info_uniform_buffer };
+    }
 
     vk::DescriptorImageInfo vertex_textures[SCE_GXM_MAX_TEXTURE_UNITS] = {};
     vk::DescriptorImageInfo fragment_textures[SCE_GXM_MAX_TEXTURE_UNITS] = {};
@@ -408,6 +419,8 @@ struct VKContext : public renderer::Context {
     void apply_buffer_stores(MemState &mem);
     // DoubleBuffer: mirror -> guest forwards of colour transfers recorded since the last submit (pushed behind that submit's fence)
     std::vector<BufferSyncRequest> pending_buffer_syncs;
+    // a colour transfer was recorded into the scene stream since the last submit (VKSurfaceCache::submit_recorded_transfers)
+    bool transfer_unsubmitted = false;
     std::optional<BufferSyncRequest> make_buffer_sync_request(const ColorSurfaceCacheInfo &info);
     std::vector<vk::QueryPool> retired_query_pools; // replaced by a bigger pool, destroyed with the context
 
@@ -491,6 +504,20 @@ struct VKContext : public renderer::Context {
     // restarts of the pass inside the current scene (look-ahead statistics, docs/gpu-sync-tracker.md section 9)
     uint32_t scene_pass_starts = 0;
     bool scene_depth_unbacked = false;
+    // sceGxmBeginSceneEx: depth address of the load surface the next scene starts from when its own surface had no cache entry yet
+    // (the copy then runs once the scene created it, configure_context_scene). Consumed by the next scene.
+    Address pending_ds_load_source = 0;
+    // sceGxmBeginSceneEx: the load surface was never written (no cache entry): the next scene starts with initial content
+    bool pending_ds_load_none = false;
+    // GXM mask bit (features.use_mask_bit): one texel per sample of the framebuffer (RGBA8, >= 0.5 = pass), General layout, bound at
+    // set 1 binding 1. Initialised from the depth/stencil surface's background mask once the scene needs it.
+    std::unique_ptr<vkutil::Image> mask_image;
+    // the scene's mask may reject fragments (background mask clear, or a mask update drew): draws test it
+    bool mask_active = false;
+    // the mask image holds this scene's mask (cleared to the background value)
+    bool mask_initialised = false;
+    // background mask of the scene's depth/stencil surface (1 without a surface)
+    bool mask_background = true;
     vk::Format current_color_format;
     vk::ImageView current_color_view;
     vk::ImageView current_ds_view;

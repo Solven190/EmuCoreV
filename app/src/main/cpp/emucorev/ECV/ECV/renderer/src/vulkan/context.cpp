@@ -251,9 +251,38 @@ void VKContext::wait_thread_body(const MemState &mem) {
     }
 }
 
+// GXM mask bit: the context's mask image covers the framebuffer of the scene (grown when a larger framebuffer is bound)
+static void ensure_mask_image(VKContext &context) {
+    if (!context.state.features.use_mask_bit)
+        return;
+    const uint32_t width = std::max<uint32_t>(context.current_fb_width, 1);
+    const uint32_t height = std::max<uint32_t>(context.current_fb_height, 1);
+    if (context.mask_image && context.mask_image->width >= width && context.mask_image->height >= height)
+        return;
+    uint32_t new_width = width, new_height = height;
+    if (context.mask_image) {
+        new_width = std::max(new_width, context.mask_image->width);
+        new_height = std::max(new_height, context.mask_image->height);
+        context.state.frame().destroy_queue.add_image(*context.mask_image);
+        context.mask_image.reset();
+    }
+    auto image = std::make_unique<vkutil::Image>(new_width, new_height, vk::Format::eR8G8B8A8Unorm);
+    image->init_image(vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst);
+    // General for its whole life (storage image, cleared in place)
+    image->transition_to(context.render_cmd, vkutil::ImageLayout::StorageImage);
+    context.mask_image = std::move(image);
+    // a new image holds no mask yet
+    context.mask_initialised = false;
+}
+
 static void configure_context_scene(VKContext &context, MemState &mem, VKRenderTarget *rt,
     const FeatureState &features, const VKContextSnapshot *resume) {
     const bool restoring = resume != nullptr;
+    // sceGxmBeginSceneEx (scene_depth_stencil_load): what this scene loads when that is another surface's content
+    const Address ds_load_source = restoring ? 0 : context.pending_ds_load_source;
+    const bool ds_load_none = !restoring && context.pending_ds_load_none;
+    context.pending_ds_load_source = 0;
+    context.pending_ds_load_none = false;
     if (!restoring) {
         context.state.surface_cache.resolve_ds_scene_end(context.scene_wrote_depth);
         context.scene_wrote_depth = false;
@@ -419,6 +448,8 @@ static void configure_context_scene(VKContext &context, MemState &mem, VKRenderT
         force_load = false;
         force_store = false;
     }
+    if (ds_load_none)
+        force_load = false;
     // GXM force_store controls write-back to the depth surface memory, not whether the buffer keeps its contents. The store is derived
     // (render_pass_policy.h): dropped only when the depth is provably dead. A scene may restart its pass and LOAD what the first instance
     // stored (mid-scene flush, casts, fbfetch restarts, depth transfers), and that is not known when the scene begins, so today the
@@ -486,6 +517,19 @@ static void configure_context_scene(VKContext &context, MemState &mem, VKRenderT
     context.current_color_raw_image = framebuffer.raw_image;
     context.shell_fetch_snapshot = framebuffer.shell_fetch_snapshot.get();
     state.surface_cache.msaa_skip_ds_resample = false;
+    // GXM mask bit: every scene starts with the background mask of its depth/stencil surface (set when no surface is bound); the
+    // mask is not stored, a continued scene (save state) starts from the background mask as well
+    context.mask_background = ds_surface_fin == nullptr || ds_surface_fin->mask != 0;
+    context.mask_active = !context.mask_background;
+    context.mask_initialised = false;
+    context.record.mask_test = false;
+    ensure_mask_image(context);
+    // sceGxmBeginSceneEx: the scene's surface did not exist before this scene, it is loaded from the load surface now
+    if (ds_load_source != 0 && ds_surface_fin != nullptr && ds_surface_fin->depth_data
+        && state.surface_cache.try_transfer_depth_gpu(ds_load_source, ds_surface_fin->depth_data.address(), 0xFFFF, 0xFFFF)) {
+        context.dyn_pass.depth_load = true;
+        context.dyn_pass.stencil_load = true;
+    }
     if (msaa_plan.use)
         msaa::activate(context, msaa_plan, context.current_color_view, context.current_ds_view, framebuffer.width, framebuffer.height);
     else if (!restoring)
@@ -529,6 +573,34 @@ static void configure_context_scene(VKContext &context, MemState &mem, VKRenderT
 
 void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const FeatureState &features) {
     configure_context_scene(context, mem, rt, features, nullptr);
+}
+
+void scene_depth_stencil_load(VKContext &context, Address load_depth, Address store_depth) {
+    // Runs before the SetContext of a sceGxmBeginSceneEx scene whose load and store surfaces differ. The hardware loads the
+    // tiles from the load surface and stores them into the store surface: the scene is bound to the store surface, which first
+    // receives the load surface's content. Depth surface content lives in the surface cache (a surface without an entry was
+    // never written and holds its initial content).
+    context.pending_ds_load_source = 0;
+    context.pending_ds_load_none = false;
+    VKSurfaceCache &cache = context.state.surface_cache;
+    if (!load_depth || !cache.has_depth_surface(load_depth)) {
+        context.pending_ds_load_none = true;
+        return;
+    }
+    if (!store_depth) {
+        // a stencil-only store surface: stencil content of the load surface is not copied
+        context.pending_ds_load_none = true;
+        return;
+    }
+    if (!cache.has_depth_surface(store_depth)) {
+        // created by the scene's SetContext: copied there
+        context.pending_ds_load_source = load_depth;
+        return;
+    }
+    if (!cache.try_transfer_depth_gpu(load_depth, store_depth, 0xFFFF, 0xFFFF)) {
+        LOG_WARN_ONCE("sceGxmBeginSceneEx: load surface 0x{:08X} cannot be copied into store surface 0x{:08X} (different host format)", load_depth, store_depth);
+        context.pending_ds_load_none = true;
+    }
 }
 
 bool restore_context_scene_checkpoint(VKContext &context, MemState &mem, VKRenderTarget *rt,
@@ -762,6 +834,23 @@ void VKContext::start_render_pass(bool create_descriptor_set) {
     };
     write_descr.setImageInfo(descr_color_info);
 
+    if (state.features.use_mask_bit && mask_image) {
+        // GXM mask bit (set 1 binding 1 of every fragment shader)
+        const vk::DescriptorImageInfo descr_mask_info{
+            .sampler = nullptr,
+            .imageView = mask_image->view,
+            .imageLayout = vk::ImageLayout::eGeneral,
+        };
+        vk::WriteDescriptorSet write_mask{
+            .dstSet = rendertarget_set,
+            .dstBinding = 1,
+            .dstArrayElement = 0,
+            .descriptorType = vk::DescriptorType::eStorageImage,
+        };
+        write_mask.setImageInfo(descr_mask_info);
+        state.device.updateDescriptorSets(write_mask, {});
+    }
+
     if (state.features.preserve_f16_nan_as_u16) {
         vk::DescriptorImageInfo descr_raw_info{
             .sampler = nullptr,
@@ -850,6 +939,22 @@ void VKContext::begin_deferred_pass() {
     // B140: the first draw of a multisampled instance copies the surface into every sample
     msaa::begin_instance(*this);
 }
+
+#if ECV_LAB_PROF
+// Lab tiler emulation (host replay: ECV_PROF_POISON_DONTCARE=1): a tiled GPU really drops an attachment whose store op is DONT_CARE (and
+// loads garbage for a DONT_CARE load); lavapipe keeps the bytes, so a wrong "dead" verdict of the content tracker is invisible on the host.
+// Here a dropped depth/stencil store overwrites the image with a poison value right after the instance, so every later read of it shows.
+static void poison_dropped_ds(VKContext &context, vkutil::Image *img, vk::Format format) {
+    if (!img || !img->image)
+        return;
+    namespace sync = vkutil::sync;
+    const vk::ImageSubresourceRange range = vkutil::aspect_clamped_range(format, vkutil::ds_subresource_range);
+    sync::Batch b;
+    b.use_image(img->sync, img->image, range, sync::S::eTransfer, sync::A::eTransferWrite, vk::ImageLayout::eTransferDstOptimal, true);
+    b.flush(context.render_cmd);
+    context.render_cmd.clearDepthStencilImage(img->image, vk::ImageLayout::eTransferDstOptimal, vk::ClearDepthStencilValue{ 0.0f, 0x5A }, range);
+}
+#endif
 
 void VKContext::emit_pass(bool scene_end) {
     namespace sync = vkutil::sync;
@@ -1011,6 +1116,10 @@ void VKContext::emit_pass(bool scene_end) {
             note_pass_end(current_color_raw_image->sync, PassAttachment::ColorRaw);
         if (current_ds_image && current_ds_image->image)
             note_pass_end(current_ds_image->sync, PassAttachment::DepthStencil);
+#if ECV_LAB_PROF
+        if (!store && ecv::oracle::prof::poison_dont_care())
+            poison_dropped_ds(*this, current_ds_image, current_ds_image ? current_ds_image->format : vk::Format::eUndefined);
+#endif
         return;
     }
 
@@ -1083,6 +1192,13 @@ void VKContext::emit_pass(bool scene_end) {
             return vk::AttachmentLoadOp::eDontCare;
         return wants_load ? vk::AttachmentLoadOp::eLoad : vk::AttachmentLoadOp::eClear;
     };
+#if ECV_LAB_PROF
+    // tiler emulation (see poison_dropped_ds): a DONT_CARE colour load reads garbage on a tiler; make it a magenta clear
+    if (ecv::oracle::prof::poison_dont_care() && colors[0].loadOp == vk::AttachmentLoadOp::eDontCare) {
+        colors[0].loadOp = vk::AttachmentLoadOp::eClear;
+        colors[0].clearValue.color = vk::ClearColorValue(std::array<float, 4>{ 1.0f, 0.0f, 1.0f, 1.0f });
+    }
+#endif
     vk::RenderingAttachmentInfo depth{
         .imageView = current_ds_view,
         .imageLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal,
@@ -1097,6 +1213,12 @@ void VKContext::emit_pass(bool scene_end) {
         .storeOp = store_op,
     };
     stencil.clearValue.depthStencil = ds_clear;
+#if ECV_LAB_PROF
+    if (ecv::oracle::prof::poison_dont_care() && ds_discard) {
+        depth.loadOp = stencil.loadOp = vk::AttachmentLoadOp::eClear;
+        depth.clearValue.depthStencil = stencil.clearValue.depthStencil = vk::ClearDepthStencilValue{ 0.0f, 0x5A };
+    }
+#endif
 
     vk::RenderingInfo rendering{
         .flags = vk::RenderingFlagBits::eContentsSecondaryCommandBuffers,
@@ -1141,6 +1263,10 @@ void VKContext::emit_pass(bool scene_end) {
         finish(current_color_raw_image, vk::ImageLayout::eGeneral, vkutil::color_subresource_range);
     finish(current_ds_image, vk::ImageLayout::eDepthStencilReadOnlyOptimal, vkutil::aspect_clamped_range(ds_format, vkutil::ds_subresource_range));
     after.flush(render_cmd);
+#if ECV_LAB_PROF
+    if (!store && ecv::oracle::prof::poison_dont_care())
+        poison_dropped_ds(*this, current_ds_image, ds_format);
+#endif
 }
 
 void VKContext::stop_render_pass(bool scene_end) {
@@ -1296,10 +1422,15 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
         throw;
     }
     cmdbuffers_to_submit.clear();
+    transfer_unsubmitted = false;
     state.frame().rendered_fences.push_back(fence);
     // texture images dropped since the previous submit are freed once this submit completed (texture_memory.h)
-    if (timeline_value != 0)
+    if (timeline_value != 0) {
         state.texture_cache.on_scene_submitted(timeline_value);
+        // the ring content written so far is read by this submit (or one before it)
+        for (vkutil::HostRingBuffer *ring : host_ring_buffers())
+            ring->mark_submitted(timeline_value);
+    }
 
     if (!state.features.enable_memory_mapping && (!pending_visibility.empty() || !pending_buffer_stores.empty())) {
         // no wait thread without memory mapping: wait for this scene and write the entries and the stored bytes right here
@@ -1608,6 +1739,11 @@ void new_frame(VKContext &context) {
     context.last_frag_texture_count = ~0;
 
     frame.pool_epoch = context.state.frame_epoch;
+}
+
+void submit_recorded_transfers(VKState &state) {
+    if (state.context != nullptr)
+        state.surface_cache.submit_recorded_transfers(*static_cast<VKContext *>(state.context));
 }
 
 void signal_sync_object(VKState &state, SceGxmSyncObject *sync_object, uint32_t timestamp) {

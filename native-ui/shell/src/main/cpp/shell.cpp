@@ -1,3 +1,4 @@
+#include <emucorev/paf/animation_curve.h>
 #include <emucorev/paf/bubble_reference.h>
 #include <emucorev/paf/bubble_renderer.h>
 #include <emucorev/paf/bubble_env_renderer.h>
@@ -39,6 +40,7 @@
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <atomic>
 #include <chrono>
 #include <sys/system_properties.h>
@@ -54,7 +56,17 @@ struct HostImage {
 struct HomeCatalogItem {
     std::string id, title, content_id;
     std::uint32_t icon_image_id = 0, label_image_id = 0;
+    std::uint32_t flags = 0;  // catalog_flag_*
 };
+// Which options the firmware offers for a title (shell.elf FUN_810d4948 builds the list of the
+// applauncher "DispInfomationDialogJob", FUN_810d52dc shows it; labels from its 5-entry table):
+// 0 Create Folder (d8d28dad) while the bubble is on a Home page, 1 Delete (f1811d32) when the
+// app.db attribute cf78b9ed has bit 0, 2 Update History (3db0979d) when
+// ux0:patch/<id>/sce_sys/changeinfo/changeinfo.xml exists, 3 Intellectual Property Notices
+// (ed93a379, app.db attribute faea72ad; no source for it here, never offered) and 4 Information
+// (87a898a2), always. The host decides the two flags; folders get no such list (no app.db entry).
+constexpr std::uint32_t catalog_flag_deletable = 1u;
+constexpr std::uint32_t catalog_flag_update_history = 2u;
 using ScreenRect = std::array<float, 4>;
 struct LiveAreaLayer { std::uint32_t image_id = 0; ScreenRect rect{}; std::uint32_t color = 0xffffffffu; };
 struct LiveAreaTarget { std::string id; ScreenRect rect{}; };
@@ -100,7 +112,6 @@ constexpr std::uint32_t livearea_start_control_id = 0x1e6a33deu;
 constexpr std::uint32_t edit_new_page_icon_id = 0x23ab06c5u;
 constexpr std::uint32_t edit_wallpaper_icon_id = 0x02024c2cu;
 constexpr std::uint32_t edit_dots_badge_id = 0xfede49bfu;
-constexpr std::uint32_t edit_callout_bg_id = 0xd29cb815u;
 constexpr std::uint32_t edit_back_icon_id = 0x2cac72e8u;
 constexpr std::uint32_t folder_panel_bg_id = 0xd8cdfae1u;
 constexpr std::uint32_t folder_icon_id = 0xe35fe13au;
@@ -108,7 +119,34 @@ constexpr std::uint32_t folder_title_pill_id = 0xf1455f7eu;
 constexpr std::uint32_t home_chip_image_base = 40000u;
 constexpr std::uint32_t folder_label_image_id = 45000u;
 constexpr std::uint32_t edit_create_folder_label_id = 45001u;
-constexpr std::uint32_t edit_ungroup_label_id = 45002u;
+// Host rasters of the other option labels (localized firmware strings, see catalog_flag_*).
+constexpr std::uint32_t edit_delete_label_id = 45004u;
+constexpr std::uint32_t edit_update_history_label_id = 45005u;
+constexpr std::uint32_t edit_information_label_id = 45006u;
+// Home dialog (delete confirmation, Information, Update History): host rasters of its content and
+// of up to two button labels. Frame and fill are the applauncher dialog planes (style 5515d341):
+// base_frame 60501e4b (3x3_border) and base_fill 65fe4933 (3x3_opaque, style bdb0eaff colour),
+// both 64x64, margins 12, div ratio 0.49 (paf common resource).
+constexpr std::uint32_t home_dialog_content_id = 45030u;
+constexpr std::uint32_t home_dialog_button_ids[2]{45031u, 45032u};
+constexpr std::uint32_t dialog_frame_id = 0x60501e4bu;
+constexpr std::uint32_t dialog_fill_id = 0x65fe4933u;
+constexpr std::array<float, 4> dialog_fill_color{0.149000004f, 0.157000005f, 0.180000007f, 1.f};
+// Popup list type 3 item plates and their glows (shell.elf FUN_8134513e, table 8151ee6c): single,
+// top, middle, bottom; paf common 86x74 textures, div 3x1, margins 7, div ratio 0.49.
+constexpr std::uint32_t option_plate_ids[4]{0x8c2646d7u, 0x7717044eu, 0x6d3f263eu, 0xa80b82f6u};
+constexpr std::uint32_t option_glow_ids[4]{0x8cfd89bfu, 0x5bc99fc5u, 0xc54cddaau, 0xdaed2de8u};
+// Common dialog button style 41b7f005: bg 74319925, glow 9b7bed4b (blend 2), 100x60, div 3x3,
+// margins 7, div ratio 0.49.
+constexpr std::uint32_t dialog_button_bg_id = 0x74319925u;
+constexpr std::uint32_t dialog_button_glow_id = 0x9b7bed4bu;
+constexpr std::uint32_t dialog_busy_ball_id = 0xba195a37u;  // applauncher busyindicator texture
+const float kDiv049 = std::bit_cast<float>(0x3efae148u);  // 0.49000001
+// Quick menu label rasters (impose_plugin strings, rasterized by the host).
+constexpr std::uint32_t qm_image_power = 46000u, qm_image_standby = 46001u, qm_image_power_off = 46002u;
+constexpr std::uint32_t qm_image_brightness = 46003u, qm_image_network = 46004u, qm_image_flight = 46005u;
+constexpr std::uint32_t qm_image_music = 46009u, qm_image_no_songs = 46010u, qm_image_disable_mic = 46011u;
+constexpr std::uint32_t qm_image_party_audio = 46012u;
 constexpr std::uint32_t busy_ball_image_id = 0x754463d1u;
 constexpr std::uint32_t notification_balloon_id = 0xfec9dfd8u; // indicator_plugin balloon with tail
 constexpr std::uint32_t notification_text_image_id = 45010u;
@@ -164,6 +202,20 @@ bool pending_app_close = false;
 jmethodID ui_sound_callback = nullptr;
 jmethodID save_home_layout_callback = nullptr;
 jmethodID transfer_action_callback = nullptr;
+// onNativeHomeAction(action, title id): a Home option or a dialog button the host must act on.
+jmethodID home_action_callback = nullptr;
+// Home dialog requests from the host (guarded by status_mutex), consumed on the render thread.
+struct PendingHomeDialog {
+    std::string action, title_id;
+    float content_w = 0.f, content_h = 0.f;
+    int buttons = 0;
+};
+std::optional<PendingHomeDialog> pending_home_dialog;
+bool pending_home_dialog_close = false;
+// Window brightness and shell music volume (0..1) the quick menu starts from (host, status_mutex).
+float host_quick_menu_brightness = 0.5f, host_quick_menu_music = 0.5f;
+bool host_quick_menu_mic_off = false;  // the emulator's microphone is disabled (core mic-enabled false)
+std::vector<std::string> pending_deleted_titles;
 std::uint64_t image_revision = 0;
 std::atomic<int> preview_scene{0}; // 0 bubble, 1 busy indicator, 2 lock screen, 3 home, 4 wave
 std::string resource_root;
@@ -172,14 +224,26 @@ std::string resource_root;
 std::array<float, 8> safe_area_px{};
 // Settings > Sound & Display > Display Area: 0 full screen, 1 original 960x544.
 std::atomic<int> display_area_mode{0};
-// Theme: Home page backgrounds (host image ids, page order) replacing the
-// wave, and the information bar colour (ARGB, 0 = default).
+// Theme: Home page backgrounds (host image ids, page order; 0 = the wave on that page,
+// a page past the end repeats the last), and the information bar colour (ARGB, 0 = default).
 std::vector<std::uint32_t> home_wallpaper_ids;
+// Settings > Notifications: Enable Notification Alerts with Download Status > Show on Screen.
+// Off: the notification orb is never lit.
+std::atomic<bool> notification_alerts{true};
+// Settings > Theme & Background > Home Screen Backgrounds > Enter Edit Mode, consumed on the
+// render thread (guarded by status_mutex).
+bool pending_enter_home_edit = false;
+// A popup list over the open application (Settings lists and options), guarded by status_mutex:
+// host label rasters, the row it belongs to (or shell_app::kOptionsRow), the caller's min width.
+struct PendingAppPopup { std::vector<std::uint32_t> labels; int row = -1; float min_width = 0.f; int focus = -1; };
+std::vector<PendingAppPopup> pending_app_popups;
+// Uptime (ms) of the last input event; Settings > Sound & Display > Screensaver measures idle time from it.
+std::atomic<std::int64_t> last_input_uptime_ms{0};
 std::uint32_t theme_bar_color = 0;
 std::string requested_wave_theme = "effects_default_0512_01";
 // Localized default name of a new Home folder, set by the host (native_ui_new_folder); guarded by
 // status_mutex. The English fallback only applies until the host has provided the string.
-std::string default_folder_title = "New Folder";
+std::string default_folder_title = "Folders";  // applauncher ec7f98d1 (shell.elf FUN_810d2c58 names a new folder with it)
 std::string current_default_folder_title() {
     const std::lock_guard lock(status_mutex);
     return default_folder_title;
@@ -501,10 +565,317 @@ struct Window {
     float edit_drag_x = 0.f, edit_drag_y = 0.f;
     float edit_edge_scroll_cooldown = 0.f;
     bool callout_open = false;
+    int callout_press = -1;
     int callout_page = -1, callout_slot = -1;
     float callout_x = 0.f, callout_y = 0.f;
     int folder_focus_idx = 0, folder_touch_idx = -1;
     bool peeker_peel_drag = false;
+
+    // Options of the bubble under the callout, in the firmware order (see catalog_flag_*). Folders
+    // have none: they have no app.db entry, so the firmware list job fails for them; a folder is
+    // emptied by dragging its applications out of it (edit mode) and then disappears.
+    enum class HomeOption { create_folder, delete_app, update_history, information };
+    std::vector<HomeOption> callout_options() const {
+        std::vector<HomeOption> options;
+        const auto* entry = desktop.entry_at(callout_page, callout_slot);
+        if (!entry || entry->kind == emucorev::paf::HomeEntryKind::folder) return options;
+        // The callout opens on Home pages only, never inside a folder: Create Folder is offered.
+        options.push_back(HomeOption::create_folder);
+        const std::uint32_t flags = entry->catalog_index >= 0
+            && static_cast<std::size_t>(entry->catalog_index) < home_catalog_items.size()
+            ? home_catalog_items[static_cast<std::size_t>(entry->catalog_index)].flags : 0u;
+        if (flags & catalog_flag_deletable) options.push_back(HomeOption::delete_app);
+        if (flags & catalog_flag_update_history) options.push_back(HomeOption::update_history);
+        options.push_back(HomeOption::information);
+        return options;
+    }
+    static std::uint32_t option_label_id(HomeOption option) noexcept {
+        switch (option) {
+        case HomeOption::create_folder: return edit_create_folder_label_id;
+        case HomeOption::delete_app: return edit_delete_label_id;
+        case HomeOption::update_history: return edit_update_history_label_id;
+        case HomeOption::information: return edit_information_label_id;
+        }
+        return 0;
+    }
+    // remove_from_folder() puts the application back without its title id: name it after the catalog.
+    void name_extracted_app(int catalog_index) {
+        if (catalog_index < 0 || static_cast<std::size_t>(catalog_index) >= home_catalog_ids.size()) return;
+        for (int p = 0; p < desktop.page_count(); ++p)
+            for (int s = 0; s < emucorev::paf::kHomeSlotsPerPage; ++s)
+                if (auto* e = desktop.entry_at(p, s); e && e->kind == emucorev::paf::HomeEntryKind::app
+                    && e->catalog_index == catalog_index && e->id.empty())
+                    e->id = home_catalog_ids[static_cast<std::size_t>(catalog_index)];
+    }
+    // The options are a PAF popup list of type 3 (shell.elf FUN_810d52dc -> FUN_81346758 ->
+    // FUN_813451da: template 81ec253a, list_item 4750f628, button style a41017d6): 60 px per item
+    // (types 2..4), the list 200..760 px wide (caller min/max size) with 20 px side margins
+    // (caller 0xa0/0xa4), plates from FUN_8134513e table 8151ee6c (single / top / middle / bottom).
+    static constexpr float kOptionItemHeight = 60.f;
+    // on_row code of an application popup choice: kAppPopupRowBase - index.
+    static constexpr int kAppPopupRowBase = -3000;
+    static constexpr float kOptionMinWidth = 200.f, kOptionMaxWidth = 760.f, kOptionMargin = 20.f;
+    // The popup's balloon plane takes the pointer texture of the side the bubble is on
+    // (FUN_813451da): with the bubble less than 100 px above/below the screen centre the
+    // horizontal rows of table 8151eda4 (by the side of the centre), otherwise the first row of
+    // table 8151ecfc whose angle bound exceeds atan2(y, x) of the bubble. Each row: PAF align
+    // (0 centre, 1 min, 2 max) of the popup against the bubble, offset of that edge, pointer
+    // texture, horizontal flip. The popup stays inside the caller's bounds (+-480, +-240).
+    struct PopupRow { float angle_max; int align_x, align_y; float off_x, off_y; std::uint32_t tex; bool flip; };
+    static constexpr PopupRow kPopupSide[2]{
+        {0.f, 1, 0, 23.f, 0.f, 0x8d37c3f6u, true}, {0.f, 2, 0, -23.f, 0.f, 0x8d37c3f6u, false}};
+    static constexpr PopupRow kPopupAngle[6]{
+        {-2.35619450f, 1, 1, 22.f, -21.f, 0x4eb6e6dcu, true},
+        {-0.785398185f, 0, 1, 12.f, 21.f, 0x581892bau, false},
+        {0.f, 2, 1, -22.f, -21.f, 0x4eb6e6dcu, false},
+        {0.785398185f, 2, 2, -22.f, 21.f, 0x97764502u, false},
+        {2.35619450f, 0, 2, -12.f, -21.f, 0xa4e24c7bu, true},
+        {3.14159274f, 1, 2, 22.f, 21.f, 0x97764502u, true}};
+    PopupRow popup_row() const { return popup_row_at(callout_x, callout_y); }
+    PopupRow popup_row_at(float anchor_x, float anchor_y) const {
+        const float ax = anchor_x - 480.f, ay = 272.f - anchor_y;
+        if (ay < 100.f && ay > -100.f) return kPopupSide[ax < 0.f ? 0 : 1];
+        const float angle = std::atan2(ay, ax);
+        for (const auto& row : kPopupAngle)
+            if (angle < row.angle_max) return row;
+        return kPopupAngle[5];
+    }
+    struct CalloutBox { float cx = 0.f, top = 0.f, h = 0.f, w = 0.f; };
+    float option_list_width(const std::vector<HomeOption>& options) const {
+        float label = 0.f;
+        const std::lock_guard lock_guard(status_mutex);
+        for (const auto option : options)
+            if (const auto it = host_images.find(option_label_id(option)); it != host_images.end())
+                label = std::max(label, float(it->second.width));
+        return std::clamp(label + 2.f * kOptionMargin, kOptionMinWidth, kOptionMaxWidth);
+    }
+    CalloutBox callout_box(const std::vector<HomeOption>& options, float offset_x) const {
+        const float w = option_list_width(options);
+        const float h = kOptionItemHeight * static_cast<float>(options.size());
+        const auto row = popup_row();
+        const float px = callout_x - 480.f + row.off_x, py = 272.f - callout_y + row.off_y;  // PAF, +Y up
+        float left = row.align_x == 1 ? px : row.align_x == 2 ? px - w : px - w * .5f;
+        float top = row.align_y == 1 ? py + h : row.align_y == 2 ? py : py + h * .5f;
+        left = std::clamp(left, -480.f, std::max(-480.f, 480.f - w));
+        top = std::clamp(top, std::min(240.f, -240.f + h), 240.f);
+        return {480.f + left + w * .5f + offset_x, 272.f - top, h, w};
+    }
+    // A w x h popup list placed against the anchor point (content coordinates) as FUN_813451da does.
+    CalloutBox popup_box_at(float anchor_x, float anchor_y, float w, float h) const {
+        const auto row = popup_row_at(anchor_x, anchor_y);
+        const float px = anchor_x - 480.f + row.off_x, py = 272.f - anchor_y + row.off_y;  // PAF, +Y up
+        float left = row.align_x == 1 ? px : row.align_x == 2 ? px - w : px - w * .5f;
+        float top = row.align_y == 1 ? py + h : row.align_y == 2 ? py : py + h * .5f;
+        left = std::clamp(left, -480.f, std::max(-480.f, 480.f - w));
+        top = std::clamp(top, std::min(240.f, -240.f + h), 240.f);
+        return {480.f + left + w * .5f, 272.f - top, h, w};
+    }
+    // The balloon plane under the items, with its pointer (paf common texture divisions).
+    void draw_popup_balloon(const CalloutBox& box, float alpha) { draw_popup_balloon(box, alpha, popup_row()); }
+    void draw_popup_balloon(const CalloutBox& box, float alpha, const PopupRow& row) {
+        emucorev::paf::PlaneDivSpec spec{};
+        spec.size_x = box.w;
+        spec.size_y = box.h;
+        switch (row.tex) {
+        case 0x8d37c3f6u:  // 128x90, 3x5, margin_h 10/32, margin_v 3/13, div_h .4/.57, div_v .23/.34, stretch .015
+            spec.tex_width = 128; spec.tex_height = 90; spec.div_mode = emucorev::paf::PlaneDivMode::Grid3x5;
+            spec.div_ratio_h = {0.4f, 0.57f}; spec.div_ratio_v = {0.23f, 0.34f}; spec.div_ratio_stretch = {0.015f, 0.f};
+            spec.margin_left = 10; spec.margin_right = 32; spec.margin_top = 3; spec.margin_bottom = 13;
+            break;
+        case 0x4eb6e6dcu:  // 128x90, 3x3, margin_h 10/32, margin_v 3/13, div_h .4/.57, div_v .27/.71
+            spec.tex_width = 128; spec.tex_height = 90; spec.div_mode = emucorev::paf::PlaneDivMode::Grid3x3;
+            spec.div_ratio_h = {0.4f, 0.57f}; spec.div_ratio_v = {0.27f, 0.71f};
+            spec.margin_left = 10; spec.margin_right = 32; spec.margin_top = 3; spec.margin_bottom = 13;
+            break;
+        case 0x97764502u:  // 128x90, 3x3, margin_h 10/32, margin_v 3/13, div_h .4/.57, div_v .67/.32
+            spec.tex_width = 128; spec.tex_height = 90; spec.div_mode = emucorev::paf::PlaneDivMode::Grid3x3;
+            spec.div_ratio_h = {0.4f, 0.57f}; spec.div_ratio_v = {0.67f, 0.32f};
+            spec.margin_left = 10; spec.margin_right = 32; spec.margin_top = 3; spec.margin_bottom = 13;
+            break;
+        case 0xa4e24c7bu:  // 96x96, 5x3, margin_h 7/7, margin_v 24/12, div_h .28, div_v .54/.42, stretch .03
+            spec.tex_width = 96; spec.tex_height = 96; spec.div_mode = emucorev::paf::PlaneDivMode::Grid5x3;
+            spec.div_ratio_h = {0.28f, 0.28f}; spec.div_ratio_v = {0.54f, 0.42f}; spec.div_ratio_stretch = {0.03f, 0.f};
+            spec.margin_left = 7; spec.margin_right = 7; spec.margin_top = 24; spec.margin_bottom = 12;
+            break;
+        default:  // 0x581892ba: 96x96, 5x3, margin_h 7/7, margin_v 2/34, div_h .28, div_v .32/.66, stretch .03
+            spec.tex_width = 96; spec.tex_height = 96; spec.div_mode = emucorev::paf::PlaneDivMode::Grid5x3;
+            spec.div_ratio_h = {0.28f, 0.28f}; spec.div_ratio_v = {0.32f, 0.66f}; spec.div_ratio_stretch = {0.03f, 0.f};
+            spec.margin_left = 7; spec.margin_right = 7; spec.margin_top = 2; spec.margin_bottom = 34;
+            break;
+        }
+        const float cx = box.cx, cy = box.top + box.h * .5f;
+        for (const auto& q : emucorev::paf::build_plane_div_screen_quads(spec, cx, cy)) {
+            if (!row.flip) {
+                sprites->draw_patch(row.tex, q.x, q.y, q.width, q.height, q.u, q.v, q.uv_width, q.uv_height,
+                    {1.f, 1.f, 1.f, alpha});
+            } else {  // mirrored about the plane's centre (scale x -1)
+                sprites->draw_patch(row.tex, 2.f * cx - q.x - q.width, q.y, q.width, q.height,
+                    q.u + q.uv_width, q.v, -q.uv_width, q.uv_height, {1.f, 1.f, 1.f, alpha});
+            }
+        }
+    }
+    int callout_option_at(float px, float py, const std::vector<HomeOption>& options) const {
+        const auto box = callout_box(options, 0.f);
+        if (std::abs(px - box.cx) > box.w * .5f || py < box.top) return -1;
+        const int index = static_cast<int>((py - box.top) / kOptionItemHeight);
+        return index < static_cast<int>(options.size()) ? index : -1;
+    }
+
+    // The same PAF popup list (type 3) over an open application: a Settings list's choices
+    // (system_settings_core page_popup_list_view) or a page's options (options corner button /
+    // triangle). Anchored at the row's value end or at the options button (PROVISIONAL anchors).
+    struct AppPopup {
+        bool open = false;
+        std::vector<std::uint32_t> labels;
+        float anchor_x = 0.f, anchor_y = 0.f, width = 0.f;
+        int press = -1, focus = -1;
+    } app_popup;
+    void open_app_popup(PendingAppPopup popup) {
+        if (!app_screen.active() || popup.labels.empty()) return;
+        float label = 0.f;
+        {
+            const std::lock_guard lock_guard(status_mutex);
+            for (const auto id : popup.labels)
+                if (const auto it = host_images.find(id); it != host_images.end())
+                    label = std::max(label, float(it->second.width));
+        }
+        float ax = 0.f, ay = 0.f;
+        if (!app_screen.anchor(popup.row, ax, ay)) return;
+        app_popup.labels = std::move(popup.labels);
+        app_popup.anchor_x = ax;
+        app_popup.anchor_y = ay;
+        app_popup.width = std::clamp(std::max(label + 2.f * kOptionMargin, popup.min_width), kOptionMinWidth, kOptionMaxWidth);
+        app_popup.press = -1;
+        app_popup.focus = popup.focus;
+        app_popup.open = true;
+    }
+    CalloutBox app_popup_box() const {
+        return popup_box_at(app_popup.anchor_x, app_popup.anchor_y, app_popup.width,
+            kOptionItemHeight * static_cast<float>(app_popup.labels.size()));
+    }
+    int app_popup_item_at(float px, float py) const {
+        const auto box = app_popup_box();
+        if (std::abs(px - box.cx) > box.w * .5f || py < box.top || py >= box.top + box.h) return -1;
+        return std::min(static_cast<int>((py - box.top) / kOptionItemHeight), static_cast<int>(app_popup.labels.size()) - 1);
+    }
+    void draw_app_popup() {
+        if (!app_popup.open || !app_screen.active()) return;
+        sprites_begin();
+        const auto box = app_popup_box();
+        draw_popup_balloon(box, 1.f, popup_row_at(app_popup.anchor_x, app_popup.anchor_y));
+        const std::size_t n = app_popup.labels.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t kind = n == 1 ? 0 : i == 0 ? 1 : i + 1 == n ? 3 : 2;
+            const float row_y = box.top + kOptionItemHeight * static_cast<float>(i);
+            draw_plane_div(option_plate_ids[kind], box.cx, row_y + kOptionItemHeight * .5f, box.w, kOptionItemHeight,
+                86, 74, emucorev::paf::PlaneDivMode::Grid3x1, 7, 7, {kDiv049, kDiv049}, {0.f, 0.f}, {1.f, 1.f, 1.f, 1.f});
+            if (app_popup.press == static_cast<int>(i) || app_popup.focus == static_cast<int>(i)) {
+                sprites->set_additive_blend(true);
+                draw_plane_div(option_glow_ids[kind], box.cx, row_y + kOptionItemHeight * .5f, box.w, kOptionItemHeight,
+                    86, 74, emucorev::paf::PlaneDivMode::Grid3x1, 7, 7, {kDiv049, kDiv049}, {0.f, 0.f},
+                    {1.f, 1.f, 1.f, app_popup.press == static_cast<int>(i) ? 1.f : .75f});
+                sprites->set_additive_blend(false);
+            }
+            float lw = 0.f, lh = 0.f;
+            {
+                const std::lock_guard lock_guard(status_mutex);
+                if (const auto it = host_images.find(app_popup.labels[i]); it != host_images.end()) {
+                    lw = float(it->second.width);
+                    lh = float(it->second.height);
+                }
+            }
+            sprites->draw(app_popup.labels[i], std::round(box.cx - box.w * .5f + kOptionMargin),
+                std::round(row_y + (kOptionItemHeight - lh) * .5f), lw, lh, {1.f, 1.f, 1.f, 1.f});
+        }
+    }
+    void choose_app_popup(int index) {
+        app_popup.open = false;
+        emit_ui_sound(index >= 0 ? sound_decide : sound_cancel);
+        if (index >= 0) emit_app_event(&app_row_callback, app_screen.app(), app_screen.page_key(), kAppPopupRowBase - index, true);
+    }
+    // Input while the popup is open: it takes every event (a tap outside closes it).
+    int32_t handle_app_popup_input(AInputEvent* event) {
+        const int n = static_cast<int>(app_popup.labels.size());
+        if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY) {
+            if (AKeyEvent_getAction(event) != AKEY_EVENT_ACTION_DOWN) return 1;
+            const int key = AKeyEvent_getKeyCode(event);
+            if (key == AKEYCODE_DPAD_UP && n) { app_popup.focus = app_popup.focus <= 0 ? n - 1 : app_popup.focus - 1; emit_ui_sound(sound_focus); }
+            else if (key == AKEYCODE_DPAD_DOWN && n) { app_popup.focus = (app_popup.focus + 1) % n; emit_ui_sound(sound_focus); }
+            else if (key == AKEYCODE_BUTTON_A || key == AKEYCODE_ENTER || key == AKEYCODE_DPAD_CENTER) {
+                if (app_popup.focus >= 0 && app_popup.focus < n) choose_app_popup(app_popup.focus);
+            } else if (key == AKEYCODE_BUTTON_B || key == AKEYCODE_BACK || key == AKEYCODE_ESCAPE
+                || key == AKEYCODE_BUTTON_Y) choose_app_popup(-1);
+            return 1;
+        }
+        if (AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION || surface_w <= 0) return 0;
+        const int action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
+        const auto [px, py] = to_content(AMotionEvent_getX(event, 0), AMotionEvent_getY(event, 0));
+        if (action == AMOTION_EVENT_ACTION_DOWN) {
+            app_popup.press = app_popup_item_at(px, py);
+            if (app_popup.press < 0) choose_app_popup(-1);
+        } else if (action == AMOTION_EVENT_ACTION_UP) {
+            const int pressed = std::exchange(app_popup.press, -1);
+            if (pressed >= 0 && app_popup_item_at(px, py) == pressed) choose_app_popup(pressed);
+        } else if (action == AMOTION_EVENT_ACTION_CANCEL) app_popup.press = -1;
+        return 1;
+    }
+
+    // Home dialog: delete confirmation, Information and Update History. The host rasterizes the
+    // content and the button labels. Two buttons are common_gui_dialog button set 8100d484:
+    // Cancel (slot 0xc, left, paf common adcd9adf) then OK (slot 0xd, right, 805beca6).
+    struct HomeDialog {
+        bool open = false, busy = false, key_focus = false, dragging = false;
+        std::string action, title_id;
+        float content_w = 0.f, content_h = 0.f, scroll = 0.f, drag_y = 0.f;
+        float anim_t = 1e3f;  // seconds since the dialog last opened (open) or started closing
+        int buttons = 0, press = -1, focus = 0;
+    } home_dialog;
+    emucorev::paf::BusyIndicator dialog_busy{32.f, 8.f};
+    // Deleted titles whose bubble is leaving (seconds since the deletion); they stay hidden until
+    // the catalog no longer lists them.
+    std::unordered_map<std::string, float> removing_bubbles;
+    // shell.elf FUN_810bc560 (animated release of an applauncher icon item, via FUN_810cfe1c): scale
+    // to 0.1 (810bc734) with a 250 ms curve 0x15 (quadratic out) timer, then the widget's hide
+    // (vtable +0x94) over that timer's duration. PROVISIONAL: that the delete path releases the
+    // icon animated, and the alpha following the same curve, are inferred, not traced.
+    static constexpr float kBubbleRemoveSeconds = 0.25f;
+
+    // Layout of the shell's common GUI dialog content (applauncher template fea43112: vertical box,
+    // top/bottom margin 24, the host-rastered icon / title / message, then paf common template
+    // 85e95feb: buttons in a row, top margin 6, 40 apart, 310 wide, button style 41b7f005 =
+    // min height 46). The message part (template 808d0901) is 736 wide; taller content scrolls.
+    // PROVISIONAL: the screen margin of 16 that caps the content height.
+    static constexpr float kDialogMargin = 24.f, kDialogButtonTop = 6.f, kDialogButtonGap = 40.f;
+    static constexpr float kDialogButtonWidth = 310.f, kDialogButtonHeight = 46.f, kDialogWidth = 736.f;
+    struct DialogBox { float x = 0.f, y = 0.f, w = 0.f, h = 0.f, content_y = 0.f, content_h = 0.f; };
+    DialogBox home_dialog_box() const {
+        // No buttons: the waiting dialog's busy indicator (applauncher template d804efa3: box
+        // margins 12, busyindicator 32x32).
+        const float buttons_h = home_dialog.buttons > 0 ? kDialogButtonTop + kDialogButtonHeight : 12.f + 32.f + 12.f;
+        const float max_content = 544.f - 32.f - 2.f * kDialogMargin - buttons_h;
+        const float content_h = std::min(home_dialog.content_h, max_content);
+        const float w = std::max(kDialogWidth, home_dialog.content_w);
+        // Information / Update History sit in applauncher dialog template e3650494 (min 760x440).
+        const bool info = home_dialog.action == "information" || home_dialog.action == "update_history";
+        const float h = std::max(info ? 440.f : 0.f, 2.f * kDialogMargin + content_h + buttons_h);
+        const float x = 480.f - w * .5f, y = 272.f - h * .5f;
+        return {x, y, w, h, y + kDialogMargin + std::max(0.f, (h - 2.f * kDialogMargin - content_h - buttons_h) * .5f), content_h};
+    }
+    shell_transfers::Rect home_dialog_button(int index) const {
+        const auto box = home_dialog_box();
+        const float n = static_cast<float>(home_dialog.buttons);
+        const float total = kDialogButtonWidth * n + kDialogButtonGap * (n - 1.f);
+        return {480.f - total * .5f + static_cast<float>(index) * (kDialogButtonWidth + kDialogButtonGap),
+            box.content_y + box.content_h + kDialogButtonTop, kDialogButtonWidth, kDialogButtonHeight};
+    }
+    int home_dialog_button_at(float px, float py) const {
+        for (int i = 0; i < home_dialog.buttons; ++i)
+            if (home_dialog_button(i).contains(px, py)) return i;
+        return -1;
+    }
+    float home_dialog_max_scroll() const {
+        return std::max(0.f, home_dialog.content_h - home_dialog_box().content_h);
+    }
 
     shell_app::AppScreen app_screen;
     shell_app::Canvas app_canvas() const noexcept {
@@ -521,19 +892,35 @@ struct Window {
         app_screen.back_icon = 0x352ffde1u;
         app_screen.back_bg = 0xfb2979d5u;
         app_screen.back_highlight = 0xc903feecu;
+        app_screen.options_icon = 0x4fdb2f08u;
+        app_screen.slider_base = progress_base_id;
+        app_screen.slider_knob = 0x375407d1u;
     }
     void apply_pending_app_pages() {
         std::vector<PendingAppPage> pages;
         bool close = false;
+        bool enter_edit = false;
+        std::vector<PendingAppPopup> popups;
         {
             const std::lock_guard lock_guard(status_mutex);
             pages.swap(pending_app_pages);
+            popups.swap(pending_app_popups);
             close = pending_app_close;
             pending_app_close = false;
+            enter_edit = pending_enter_home_edit;
+            pending_enter_home_edit = false;
         }
         for (auto& p : pages)
             app_screen.show(std::move(p.page), static_cast<shell_app::Transition>(p.transition));
-        if (close) app_screen.close();
+        if (close) { app_screen.close(); app_popup.open = false; }
+        if (!pages.empty()) app_popup.open = false;
+        for (auto& popup : popups) open_app_popup(std::move(popup));
+        if (enter_edit) {
+            // The application leaves, Home comes forward (open LiveAreas stay) in edit mode.
+            app_screen.close();
+            livearea_deck.slide_to_home();
+            edit_visual.set_edit_mode(true);
+        }
     }
 
     // Title launch transition: the shell fades out to black and the PAF busy indicator runs
@@ -1047,6 +1434,9 @@ struct Window {
             catalog_bubble_renderers.clear();
             catalog_bubble_renderers.resize(home_catalog_items.size());
             desktop.sync_with_catalog(home_catalog_ids);
+            std::erase_if(removing_bubbles, [&](const auto& removing) {
+                return std::find(home_catalog_ids.begin(), home_catalog_ids.end(), removing.first)
+                    == home_catalog_ids.end(); });
             applied_home_catalog_revision = cat_rev;
             // Open LiveAreas follow their title when the catalog changed (a restored or carried-over
             // session may predate installs/uninstalls); vanished titles close.
@@ -1168,6 +1558,24 @@ struct Window {
         }
     }
 
+    // A PAF planeobj with its texture division (plane_div), centred at (cx, cy).
+    void draw_plane_div(std::uint32_t tex_id, float cx, float cy, float w, float h,
+        std::uint16_t tex_w, std::uint16_t tex_h, emucorev::paf::PlaneDivMode mode, std::uint16_t mh,
+        std::uint16_t mv, std::array<float, 2> div_h, std::array<float, 2> div_v, std::array<float, 4> tint) {
+        emucorev::paf::PlaneDivSpec spec{};
+        spec.size_x = w;
+        spec.size_y = h;
+        spec.tex_width = static_cast<std::int16_t>(tex_w);
+        spec.tex_height = static_cast<std::int16_t>(tex_h);
+        spec.div_mode = mode;
+        spec.div_ratio_h = div_h;
+        spec.div_ratio_v = div_v;
+        spec.margin_left = spec.margin_right = mh;
+        spec.margin_top = spec.margin_bottom = mv;
+        for (const auto& q : emucorev::paf::build_plane_div_screen_quads(spec, cx, cy))
+            sprites->draw_patch(tex_id, q.x, q.y, q.width, q.height, q.u, q.v, q.uv_width, q.uv_height, tint);
+    }
+
     void draw_folder_bubble_badge(const emucorev::paf::HomeSlotEntry& entry,
         float bx, float by, float scale, float alpha) {
         const float d = emucorev::paf::kHomeBubbleSize * scale;
@@ -1235,6 +1643,15 @@ struct Window {
                 a_out *= e;
             }
         };
+        // A deleted title's bubble shrinks to 0.1 and fades out (kBubbleRemoveSeconds).
+        auto removal_params = [&](const std::string& id, float& s_out, float& a_out) {
+            const auto it = removing_bubbles.find(id);
+            if (it == removing_bubbles.end()) return;
+            const float e = emucorev::paf::evaluate_curve(emucorev::paf::AnimationCurve::quadratic_out,
+                it->second / kBubbleRemoveSeconds);
+            s_out *= 1.f + (0.1f - 1.f) * e;
+            a_out *= 1.f - e;
+        };
 
         // 2. Render opaque 3D app bubbles (excluding actively dragged or transitioning bubble).
         auto mat_copy = material;
@@ -1249,6 +1666,7 @@ struct Window {
                 const auto pos = entry_screen_position(p, s, entry->id, home_offset_x);
                 float enter_dx = 0.f, enter_s = 1.f, enter_a = 1.f;
                 enter_params(s, enter_dx, enter_s, enter_a);
+                removal_params(entry->id, enter_s, enter_a);
                 if (enter_a <= 0.01f) continue;
                 const auto& slot_vis = bubble_slots[entry->id];
                 const float roll = edit_visual.edit_wiggle_roll_rad(p, s);
@@ -1293,6 +1711,7 @@ struct Window {
                 const auto pos = entry_screen_position(p, s, entry->id, home_offset_x);
                 float enter_dx = 0.f, enter_s = 1.f, enter_a = 1.f;
                 enter_params(s, enter_dx, enter_s, enter_a);
+                removal_params(entry->id, enter_s, enter_a);
                 if (enter_a <= 0.01f) continue;
                 const float bx = pos.x + enter_dx;
                 const float by = pos.y;
@@ -1326,7 +1745,9 @@ struct Window {
                         draw_transfer_bar(shell_transfers::bubble_bar_rect(bx, by), it->second, enter_a);
                 }
                 if (edit_visual.edit_blend > 0.05f) {
-                    const float ba = edit_visual.edit_blend * home_alpha;
+                    float removal_s = 1.f, removal_a = 1.f;
+                    removal_params(entry->id, removal_s, removal_a);
+                    const float ba = edit_visual.edit_blend * home_alpha * removal_a;
                     const float badge_cx = bx + 46.f, badge_cy = by - 36.f;
                     sprites->draw(status_app_chip_mask_id, badge_cx - 17.f, badge_cy - 17.f,
                         34.f, 34.f, {0.95f, 0.96f, 0.98f, 0.94f * ba});
@@ -1384,16 +1805,36 @@ struct Window {
                 {1.f, 1.f, 1.f, eb});
 
             if (callout_open) {
-                const auto* target = desktop.entry_at(callout_page, callout_slot);
-                if (target) {
-                    const float cx = std::clamp(callout_x + home_offset_x + 42.f, 118.f, 840.f);
-                    const float cy = std::clamp(callout_y - 68.f, 56.f, 430.f);
-                    sprites->draw(edit_callout_bg_id, cx - 104.f, cy - 46.f, 208.f, 92.f,
-                        {1.f, 1.f, 1.f, eb});
-                    const std::uint32_t lbl = (target->kind == emucorev::paf::HomeEntryKind::folder)
-                        ? edit_ungroup_label_id : edit_create_folder_label_id;
-                    sprites->draw(lbl, cx - 104.f, cy - 26.f, 208.f, 42.f,
-                        {0.10f, 0.14f, 0.20f, eb});
+                const auto options = callout_options();
+                if (!options.empty()) {
+                    const auto box = callout_box(options, home_offset_x);
+                    draw_popup_balloon(box, eb);
+                    const std::size_t n = options.size();
+                    for (std::size_t i = 0; i < n; ++i) {
+                        // FUN_8134513e plates: single item, else top / middle / bottom.
+                        const std::size_t kind = n == 1 ? 0 : i == 0 ? 1 : i + 1 == n ? 3 : 2;
+                        const float row_y = box.top + kOptionItemHeight * static_cast<float>(i);
+                        draw_plane_div(option_plate_ids[kind], box.cx, row_y + kOptionItemHeight * .5f,
+                            box.w, kOptionItemHeight, 86, 74, emucorev::paf::PlaneDivMode::Grid3x1, 7, 7,
+                            {kDiv049, kDiv049}, {0.f, 0.f}, {1.f, 1.f, 1.f, eb});
+                        if (callout_press == static_cast<int>(i)) {
+                            sprites->set_additive_blend(true);
+                            draw_plane_div(option_glow_ids[kind], box.cx, row_y + kOptionItemHeight * .5f,
+                                box.w, kOptionItemHeight, 86, 74, emucorev::paf::PlaneDivMode::Grid3x1, 7, 7,
+                                {kDiv049, kDiv049}, {0.f, 0.f}, {1.f, 1.f, 1.f, eb});
+                            sprites->set_additive_blend(false);
+                        }
+                        float lw = 0.f, lh = 0.f;
+                        {
+                            const std::lock_guard lock_guard(status_mutex);
+                            if (const auto it = host_images.find(option_label_id(options[i])); it != host_images.end()) {
+                                lw = float(it->second.width);
+                                lh = float(it->second.height);
+                            }
+                        }
+                        sprites->draw(option_label_id(options[i]), std::round(box.cx - box.w * .5f + kOptionMargin),
+                            std::round(row_y + (kOptionItemHeight - lh) * .5f), lw, lh, {1.f, 1.f, 1.f, eb});
+                    }
                 }
             }
         }
@@ -1936,6 +2377,611 @@ struct Window {
         glDisable(GL_SCISSOR_TEST);
     }
 
+    // common_gui_dialog open/close (common_gui_dialog.suprx 81005c86 / 81005676, libpaf effects
+    // 6CF3A3C8 / B48C9BDC). Open: the full-screen dim plane (SetColor 0,0,0,0.3) runs effect 5,
+    // meta alpha 0 -> 1 in 350 ms curve 0x1e; the dialog runs effect 1, z from -0.16 x the camera
+    // distance to 0 in 450 ms curve 0x20 (back-out) with meta alpha 0 -> 1 in 225 ms linear; the
+    // content box 918215f3 fades 0 -> 1 in 360 ms curve 9 (quartic in). Close: the dialog z goes
+    // to -0.18 x the distance in 250 ms curve 7 (quadratic in), meta alpha -> 0 in 175 ms curve 7;
+    // the content -> 0 in 175 ms curve 1 (sqrt) after 75 ms; the dim -> 0 in 250 ms linear after
+    // 150 ms. A depth z under the PAF camera (eye at distance d, Camera::Setup) scales the dialog
+    // about the screen centre by d / (d - z).
+    struct DialogVisual { float dim = 0.f, alpha = 0.f, content = 0.f, scale = 1.f; };
+    static constexpr float kDialogCloseSeconds = 0.4f;
+    std::optional<DialogVisual> home_dialog_visual() const {
+        using emucorev::paf::AnimationCurve;
+        using emucorev::paf::evaluate_curve;
+        const float t = home_dialog.anim_t;
+        DialogVisual v;
+        if (home_dialog.open) {
+            v.dim = paf_curve_1e(std::min(t / 0.35f, 1.f));
+            const float x = 1.f - std::min(t / 0.45f, 1.f);  // curve 0x20 (libpaf Timer::DoFunc)
+            v.scale = 1.f / (1.f + 0.16f * (x * x * (x * 2.70158f - 1.70158f)));
+            v.alpha = evaluate_curve(AnimationCurve::linear, t / 0.225f);
+            const float c = std::clamp(t / 0.36f, 0.f, 1.f);
+            v.content = c * c * c * c;
+            return v;
+        }
+        if (t >= kDialogCloseSeconds) return std::nullopt;
+        v.scale = 1.f / (1.f + 0.18f * evaluate_curve(AnimationCurve::quadratic_in, t / 0.25f));
+        v.alpha = 1.f - evaluate_curve(AnimationCurve::quadratic_in, t / 0.175f);
+        v.content = 1.f - evaluate_curve(AnimationCurve::slower, (t - 0.075f) / 0.175f);
+        v.dim = 1.f - evaluate_curve(AnimationCurve::linear, (t - 0.15f) / 0.25f);
+        return v;
+    }
+
+    // Home dialog over the dimmed Home: applauncher dialog style 5515d341 (no base planes of its
+    // own) with its children in RCO order, frame plane 60501e4b (no style) then fill plane
+    // 65fe4933 (style bdb0eaff, colour 0.149, 0.157, 0.18).
+    void draw_home_dialog() {
+        const auto visual = home_dialog_visual();
+        if (!visual) return;
+        const float b = visual->alpha, s = visual->scale;
+        const std::array<float, 4> tint{1.f, 1.f, 1.f, b};
+        sprites_begin();
+        sprites->draw(0, -cx0, -cy0, cw, ch, {0.f, 0.f, 0.f, 0.3f * visual->dim});
+        // The dialog's depth: the canvas shrinks by s about the screen centre (480, 272).
+        sprites->begin(cw / s, ch / s);
+        sprites->set_origin(cx0 / s + 480.f * (1.f / s - 1.f), cy0 / s + 272.f * (1.f / s - 1.f));
+        const auto box = home_dialog_box();
+        const float div = std::bit_cast<float>(0x3efae148u);  // 0.49000001
+        draw_nine_slice(dialog_frame_id, 480.f, box.y + box.h * .5f, box.w, box.h, 64, 64, 12, 12,
+            {div, div}, {div, div}, tint);
+        draw_nine_slice(dialog_fill_id, 480.f, box.y + box.h * .5f, box.w, box.h, 64, 64, 12, 12,
+            {div, div}, {div, div}, {dialog_fill_color[0], dialog_fill_color[1], dialog_fill_color[2], b});
+        if (home_dialog.content_h > 0.f) {
+            // Scissor in framebuffer pixels (the canvas at 1x), scaled like the dialog.
+            const float sx = cx0 + 480.f + (box.x - 480.f) * s;
+            const float sy = cy0 + 272.f + (box.content_y + box.content_h - 272.f) * s;
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(GLint(std::floor(sx)), GLint(std::floor(ch - sy)),
+                GLsizei(std::ceil(box.w * s)), GLsizei(std::ceil(box.content_h * s)));
+            sprites->draw(home_dialog_content_id, std::round(480.f - home_dialog.content_w * .5f),
+                std::round(box.content_y - home_dialog.scroll), home_dialog.content_w, home_dialog.content_h,
+                {1.f, 1.f, 1.f, b * visual->content});
+            glDisable(GL_SCISSOR_TEST);
+        }
+        if (home_dialog.buttons == 0) {
+            // Busy indicator style 7f5d82fb (ball 8) with texture ba195a37, under the message.
+            const auto& dots = dialog_busy.snapshot();
+            const float cy = box.content_y + box.content_h + 12.f + 16.f;
+            if (dots.state != emucorev::paf::BusyState::idle)
+                for (const auto& dot : dots.dots)
+                    if (dot.size > 0 && dot.alpha)
+                        sprites->draw(dialog_busy_ball_id, 480.f + dot.x - dot.size * .5f, cy - dot.y - dot.size * .5f,
+                            dot.size, dot.size, {1.f, 1.f, 1.f, float(dot.alpha) * (1.f / 255.f) * b});
+        }
+        const float button_b = home_dialog.busy ? b * .5f : b;
+        for (int i = 0; i < home_dialog.buttons; ++i) {
+            const auto r = home_dialog_button(i);
+            draw_plane_div(dialog_button_bg_id, r.x + r.w * .5f, r.y + r.h * .5f, r.w, r.h, 100, 60,
+                emucorev::paf::PlaneDivMode::Grid3x3, 7, 7, {kDiv049, kDiv049}, {kDiv049, kDiv049},
+                {1.f, 1.f, 1.f, button_b});
+            if (home_dialog.press == i || (home_dialog.key_focus && home_dialog.focus == i)) {
+                sprites->set_additive_blend(true);
+                draw_plane_div(dialog_button_glow_id, r.x + r.w * .5f, r.y + r.h * .5f, r.w, r.h, 100, 60,
+                    emucorev::paf::PlaneDivMode::Grid3x3, 7, 7, {kDiv049, kDiv049}, {kDiv049, kDiv049},
+                    {1.f, 1.f, 1.f, button_b});
+                sprites->set_additive_blend(false);
+            }
+            draw_host_image_centered(home_dialog_button_ids[i], r.x, r.y, r.w, r.h, {1.f, 1.f, 1.f, button_b});
+        }
+    }
+
+    void apply_home_dialog_requests() {
+        std::optional<PendingHomeDialog> request;
+        bool close = false;
+        std::vector<std::string> deleted;
+        {
+            const std::lock_guard lock_guard(status_mutex);
+            request.swap(pending_home_dialog);
+            close = std::exchange(pending_home_dialog_close, false);
+            deleted.swap(pending_deleted_titles);
+        }
+        if ((close || !deleted.empty()) && home_dialog.open) {
+            home_dialog.open = false;
+            home_dialog.anim_t = 0.f;
+        }
+        if (close || !deleted.empty()) home_dialog.busy = false;
+        for (const auto& id : deleted) removing_bubbles.try_emplace(id, 0.f);
+        if (request) {
+            // A dialog replacing an open one swaps its content in place.
+            if (!home_dialog.open) home_dialog.anim_t = 0.f;
+            home_dialog.open = true;
+            home_dialog.busy = false;
+            home_dialog.dragging = false;
+            home_dialog.action = request->action;
+            home_dialog.title_id = request->title_id;
+            home_dialog.content_w = request->content_w;
+            home_dialog.content_h = request->content_h;
+            home_dialog.buttons = std::clamp(request->buttons, 0, 2);
+            if (home_dialog.buttons == 0) dialog_busy.start(); else dialog_busy.stop();
+            home_dialog.press = -1;
+            home_dialog.scroll = 0.f;
+            // Keys start on the first button: Cancel of a confirmation, the only one otherwise.
+            home_dialog.focus = 0;
+            home_dialog.key_focus = false;
+        }
+    }
+
+    void step_home_dialog(float elapsed) {
+        apply_home_dialog_requests();
+        dialog_busy.tick(elapsed);
+        home_dialog.anim_t = std::min(home_dialog.anim_t + elapsed, 1e3f);
+        for (auto& [id, t] : removing_bubbles) {
+            if (t >= kBubbleRemoveSeconds) continue;
+            t += elapsed;
+            // Gone: the host reloads the catalog without it.
+            if (t >= kBubbleRemoveSeconds) emit_activity_strings(&home_action_callback, "deleted", &id);
+        }
+    }
+
+    // Button i of the open dialog: buttons[1] (OK) of a two-button dialog asks the host to go ahead
+    // (action "<dialog action>_confirm") and waits for it; any other button closes the dialog.
+    void activate_home_dialog_button(int index) {
+        if (!home_dialog.open || home_dialog.busy || index < 0 || index >= home_dialog.buttons) return;
+        if (home_dialog.action == "page_background") {
+            // The edit-mode wallpaper tool's choice (Default / Select): each button reports itself.
+            home_dialog.open = false;
+            emit_ui_sound(sound_decide);
+            emit_activity_strings(&home_action_callback, home_dialog.action + "_" + std::to_string(index),
+                &home_dialog.title_id);
+            return;
+        }
+        if (home_dialog.buttons == 2 && index == 1) {
+            home_dialog.busy = true;
+            emit_ui_sound(sound_decide);
+            const std::string action = home_dialog.action + "_confirm";
+            emit_activity_strings(&home_action_callback, action, &home_dialog.title_id);
+            return;
+        }
+        home_dialog.open = false;
+        home_dialog.anim_t = 0.f;
+        emit_ui_sound(home_dialog.buttons == 2 ? sound_cancel : sound_decide);
+    }
+
+    int32_t handle_home_dialog_touch(int action, float px, float py) {
+        const auto box = home_dialog_box();
+        if (action == AMOTION_EVENT_ACTION_DOWN) {
+            home_dialog.press = home_dialog.busy ? -1 : home_dialog_button_at(px, py);
+            home_dialog.dragging = home_dialog.press < 0 && py >= box.content_y && py < box.content_y + box.content_h;
+            home_dialog.drag_y = py;
+            home_dialog.key_focus = false;
+        } else if (action == AMOTION_EVENT_ACTION_MOVE) {
+            if (home_dialog.dragging) {
+                home_dialog.scroll = std::clamp(home_dialog.scroll - (py - home_dialog.drag_y), 0.f, home_dialog_max_scroll());
+                home_dialog.drag_y = py;
+            }
+        } else if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) {
+            const int pressed = std::exchange(home_dialog.press, -1);
+            home_dialog.dragging = false;
+            if (action == AMOTION_EVENT_ACTION_UP && pressed >= 0 && home_dialog_button_at(px, py) == pressed)
+                activate_home_dialog_button(pressed);
+        }
+        return 1;
+    }
+
+    void handle_home_option(HomeOption option) {
+        const auto* entry = desktop.entry_at(callout_page, callout_slot);
+        callout_open = false;
+        if (!entry) return;
+        switch (option) {
+        case HomeOption::create_folder:
+            desktop.create_folder_at(callout_page, callout_slot, current_default_folder_title());
+            home_scroll.set_page_count(desktop.page_count());
+            sync_visual_slots_with_desktop();
+            persist_home_layout();
+            emit_ui_sound(sound_decide);
+            return;
+        case HomeOption::delete_app:
+        case HomeOption::update_history:
+        case HomeOption::information: {
+            // The host builds the dialog (nativeHomeDialog) for this title.
+            emit_ui_sound(sound_decide);
+            const std::string action = option == HomeOption::delete_app ? "delete"
+                : option == HomeOption::update_history ? "update_history" : "information";
+            emit_activity_strings(&home_action_callback, action, &entry->id);
+            return;
+        }
+        }
+    }
+
+    // ---- Quick menu (impose_plugin), opened by holding the PS button ----
+    // Base template eadff4f2: a full-screen plane (style a067be45, colour 0.16), the lower half
+    // gradient 8c2e658d (style 578e3212, 960x288 from the centre down), a 960x512 scroll view at
+    // PAF y -16 holding a vertical box (top margin 18, bottom 30) and the close plane_button
+    // (style b032e738: 11c027f5 + additive f5b88e4a) 46x46 at PAF (-449, 209). Rows are 728x70
+    // groups centred in the box, each section followed by the 835x20 separator 0a829e02 (style
+    // 26c7781e). Sections as shell.elf FUN_8114c460 adds them on a handheld system: Power
+    // (fae265f7), Brightness (abc42164; Master Volume 84e0f33a is the PS TV alternative,
+    // ScePafMisc 7ED8F03C), Network (950bfa5a), Music (8b23313d), Disable Microphone (1b8f1fe1),
+    // Prioritize Chat Audio for [Party] (d2f5bb83). Row parts: icon (80x80 at the group's left
+    // edge), label (style 2c64a9f4: 24 px bold) 44 px right of it, Standby / Power Off buttons
+    // (styles aa8fd8a1 green / 8e1395ea red on 3d132ed4, highlight 74319925, glow 9b7bed4b,
+    // 300x54, right edge 12 px past the group), slidebars (style 30396cea: base 53e25bfa tinted
+    // 0.8/0.3, knob 375407d1 64x64, 380x14 centred 180 px right of the group centre, end icons
+    // 50x50), check boxes (style 9f20f898: 23f741a2 two frames, 46x46, right edge 7 px past),
+    // Network composite buttons (style 65e10055: 74319925, 6 apart, 68 px below the group centre;
+    // without a mobile modem FUN_81158e12 removes Mobile Network and widens the other three to
+    // 256 px). Accessibility (8a49dcb4) only with /CONFIG/ACCESSIBILITY/shortcut set
+    // (FUN_8114b246); the shell has no such setting, so it stays hidden as on a default system.
+    // Opening/closing: paf effect 0xf on the base plane (ScePafCommon 6CF3A3C8 / B48C9BDC,
+    // durations C85E4F3A / DE5322EB): in 400 ms sliding up from one screen height below (curve
+    // 0x1d) while fading in over 320 ms (quad-out); out 250 ms sliding down (quad-in) while fading
+    // out over 150 ms (quad-in). Sounds as the paf common sound styles: buttons 20413274 and
+    // composite 4ecae460 = decide, close 20ef7a84 = cancel, check box 3245a8d0 = decide when
+    // checked, cancel when unchecked. PROVISIONAL: the PS hold time (the hold is detected outside
+    // shell.self) and that the network radios cannot be switched here (shown disabled).
+    enum class QmKind { label, icon, disabled_icon, button_green, button_red, slider, checkbox, composite, separator };
+    enum class QmAction { none, standby, power_off, brightness, music, mic, party };
+    struct QmItem {
+        QmKind kind; QmAction action; std::uint32_t tex; std::uint32_t image; float x, y, w, h;  // y: content
+        std::uint32_t tex2 = 0, tex3 = 0;
+    };
+    struct QuickMenu {
+        bool open = false, closing = false, dragging = false;
+        float anim_t = 0.f, scroll = 0.f, drag_y = 0.f, down_y = 0.f, velocity = 0.f;
+        float brightness = 0.5f, music = 0.5f;
+        bool mic_off = false, party = false;
+        int press = -1, slide = -1;
+        bool close_press = false;
+    } qm;
+    static constexpr float kQmTop = 32.f + 18.f, kQmViewTop = 32.f, kQmContent = 18.f + 830.f + 30.f;
+    std::vector<QmItem> qm_items() const {
+        std::vector<QmItem> items;
+        const float gl = 480.f - 364.f, gr = 480.f + 364.f;  // 728 wide groups
+        auto row_label = [&](std::uint32_t image, std::uint32_t icon, float y) {
+            items.push_back({QmKind::icon, QmAction::none, icon, 0, gl - 40.f, y + 35.f - 40.f, 80.f, 80.f});
+            items.push_back({QmKind::label, QmAction::none, 0, image, gl + 44.f, y + 35.f, 0.f, 0.f});
+        };
+        auto separator = [&](float y) {
+            items.push_back({QmKind::separator, QmAction::none, 0x0a829e02u, 0, 480.f - 417.5f, y, 835.f, 20.f});
+        };
+        auto slider = [&](QmAction action, float y, std::uint32_t min_icon, std::uint32_t max_icon, float min_m, float max_m) {
+            QmItem s{QmKind::slider, action, 0, 0, 660.f - 190.f, y + 35.f - 7.f, 380.f, 14.f};
+            s.tex2 = min_icon; s.tex3 = max_icon;
+            items.push_back(s);
+            items.push_back({QmKind::icon, QmAction::none, min_icon, 0, 470.f - min_m - 50.f, y + 10.f, 50.f, 50.f});
+            items.push_back({QmKind::icon, QmAction::none, max_icon, 0, 850.f + max_m, y + 10.f, 50.f, 50.f});
+        };
+        auto checkbox = [&](QmAction action, float y) {
+            items.push_back({QmKind::checkbox, action, 0x23f741a2u, 0, gr + 7.f - 46.f, y + 12.f, 46.f, 46.f});
+        };
+        float y = 0.f;
+        // Power: Standby, then Power Off on its own row.
+        row_label(qm_image_power, 0x407d36feu, y);
+        items.push_back({QmKind::button_green, QmAction::standby, 0, qm_image_standby, gr + 12.f - 300.f, y + 8.f, 300.f, 54.f});
+        items.push_back({QmKind::button_red, QmAction::power_off, 0, qm_image_power_off, gr + 12.f - 300.f, y + 78.f, 300.f, 54.f});
+        y += 140.f; separator(y); y += 20.f;
+        row_label(qm_image_brightness, 0x48bebf9fu, y);
+        slider(QmAction::brightness, y, 0x9684c4d6u, 0x54db00a6u, 20.f, 18.f);
+        y += 70.f; separator(y); y += 20.f;
+        // Network: a 240 tall group, title 85 above its centre, the switches 68 below.
+        items.push_back({QmKind::icon, QmAction::none, 0x68744fc2u, 0, gl - 40.f, y + 120.f - 85.f - 40.f, 80.f, 80.f});
+        items.push_back({QmKind::label, QmAction::none, 0, qm_image_network, gl + 44.f, y + 120.f - 85.f, 0.f, 0.f});
+        // Flight Mode, Wi-Fi, Bluetooth (no mobile modem: Mobile Network removed, the rest 256 wide).
+        const std::uint32_t net_icons[3]{0x84aeb193u, 0x5dd183bfu, 0x7937bed4u};
+        const std::uint32_t net_labels[3]{qm_image_flight, qm_image_flight + 1u, qm_image_flight + 3u};
+        for (int i = 0; i < 3; ++i)
+            items.push_back({QmKind::composite, QmAction::none, net_icons[i], net_labels[i],
+                90.f + static_cast<float>(i) * 262.f, y + 120.f + 68.f - 40.f, 256.f, 80.f});
+        y += 240.f; separator(y); y += 20.f;
+        row_label(qm_image_music, 0x3464cf21u, y);
+        slider(QmAction::music, y, 0x1c76b622u, 0xffdd8dc3u, 16.f, 22.f);
+        items.push_back({QmKind::label, QmAction::none, 0, qm_image_no_songs, gl + 44.f, y + 70.f + 35.f, 0.f, 0.f});
+        // Previous / play / next: disabled plane_buttons (enable 0) at the group centre + 43/180/317.
+        const std::uint32_t transport[3]{0xcc20a8b7u, 0x5407d026u, 0xc6573aa8u};
+        for (int i = 0; i < 3; ++i)
+            items.push_back({QmKind::disabled_icon, QmAction::none, transport[i], 0,
+                480.f + (i == 0 ? 43.f : i == 1 ? 180.f : 317.f) - 32.f, y + 70.f + 35.f - 8.f - 32.f, 64.f, 64.f});
+        y += 140.f; separator(y); y += 20.f;
+        row_label(qm_image_disable_mic, 0x9aa5cd22u, y);
+        checkbox(QmAction::mic, y);
+        y += 70.f; separator(y); y += 20.f;
+        row_label(qm_image_party_audio, 0x03e9e310u, y);
+        checkbox(QmAction::party, y);
+        return items;
+    }
+    float qm_max_scroll() const { return std::max(0.f, kQmContent - 512.f); }
+    float qm_value(QmAction a) const { return a == QmAction::brightness ? qm.brightness : qm.music; }
+    bool qm_checked(QmAction a) const { return a == QmAction::mic ? qm.mic_off : qm.party; }
+
+    // libpaf LUT curves: 1 - lut(1 - t), lut = 33 samples linearly interpolated.
+    static float paf_lut_curve(const std::uint32_t (&lut)[33], float t) {
+        if (!(t > 0.f)) return 0.f;
+        const float x = 1.f - t;
+        if (!(x > 0.f)) return 1.f;
+        const float s = x * 32.f;
+        const int i = static_cast<int>(s);
+        const float f = s - static_cast<float>(i);
+        const float v = std::bit_cast<float>(lut[i + 1]) * f + std::bit_cast<float>(lut[i]) * (1.f - f);
+        return 1.f - v;
+    }
+    // paf curve 0x1e (libpaf FUN_8104a9f0, table 81298c18).
+    static float paf_curve_1e(float t) {
+        static constexpr std::uint32_t lut[33]{0x0u, 0x3b5d6170u, 0x3becfa6au, 0x3c3e596du, 0x3c87e38fu,
+            0x3cb5daadu, 0x3ce99e95u, 0x3d11e215u, 0x3d32799au, 0x3d56f438u, 0x3d7fbacbu, 0x3d96a0dcu,
+            0x3db00581u, 0x3dcc53b1u, 0x3debdc27u, 0x3e077c46u, 0x3e1b0707u, 0x3e30c5a8u, 0x3e48f6cfu,
+            0x3e63df6eu, 0x3e80e68eu, 0x3e918aecu, 0x3ea40ce9u, 0x3eb8a1e0u, 0x3ecf8594u, 0x3ee8fa37u,
+            0x3f02a4fdu, 0x3f1263a6u, 0x3f23e6f7u, 0x3f376241u, 0x3f4d0e99u, 0x3f652b91u, 0x3f800000u};
+        return paf_lut_curve(lut, t);
+    }
+    // paf curve 0x1d (libpaf FUN_8104aa94, table 81298c9c).
+    static float paf_curve_1d(float t) {
+        static constexpr std::uint32_t lut[33]{0x0u, 0x3b0f648cu, 0x3b9a2403u, 0x3bf8c650u, 0x3c329e4du,
+            0x3c709d8cu, 0x3c9bb491u, 0x3cc41355u, 0x3cf212d7u, 0x3d1338f8u, 0x3d31055cu, 0x3d52e947u,
+            0x3d797460u, 0x3d92a1f9u, 0x3dab88cau, 0x3dc7d673u, 0x3de80171u, 0x3e064884u, 0x3e1b0faeu,
+            0x3e32ad3fu, 0x3e4d859du, 0x3e6c0a07u, 0x3e875dffu, 0x3e9b176au, 0x3eb18527u, 0x3ecb06c4u,
+            0x3ee808eau, 0x3f0483dcu, 0x3f1747fau, 0x3f2ca149u, 0x3f44eb25u, 0x3f608de3u, 0x3f800000u};
+        return paf_lut_curve(lut, t);
+    }
+    // Alpha and downward offset of the whole quick menu now; false when it is not shown.
+    bool qm_visual(float& alpha, float& dy) const {
+        using emucorev::paf::AnimationCurve;
+        if (qm.open) {
+            alpha = emucorev::paf::evaluate_curve(AnimationCurve::quadratic_out, std::min(qm.anim_t / 0.32f, 1.f));
+            dy = 544.f * (1.f - paf_curve_1d(std::min(qm.anim_t / 0.4f, 1.f)));
+            return true;
+        }
+        if (!qm.closing) return false;
+        alpha = 1.f - emucorev::paf::evaluate_curve(AnimationCurve::quadratic_in, std::min(qm.anim_t / 0.15f, 1.f));
+        dy = 544.f * emucorev::paf::evaluate_curve(AnimationCurve::quadratic_in, std::min(qm.anim_t / 0.25f, 1.f));
+        return true;
+    }
+
+    void open_quick_menu() {
+        if (qm.open) return;
+        qm.open = true;
+        qm.closing = false;
+        qm.anim_t = 0.f;
+        qm.scroll = 0.f;
+        qm.press = qm.slide = -1;
+        callout_open = false;
+        {
+            const std::lock_guard lock_guard(status_mutex);
+            qm.brightness = host_quick_menu_brightness;
+            qm.music = host_quick_menu_music;
+            qm.mic_off = host_quick_menu_mic_off;
+        }
+    }
+    void close_quick_menu() {
+        if (!qm.open) return;
+        qm.open = false;
+        qm.closing = true;
+        qm.anim_t = 0.f;
+        qm.press = qm.slide = -1;
+        emit_ui_sound(sound_cancel);
+    }
+
+    void step_quick_menu(float elapsed) {
+        qm.anim_t += elapsed;
+        if (qm.closing && qm.anim_t >= 0.25f) qm.closing = false;
+        if (!qm.dragging && qm.velocity != 0.f) {
+            qm.scroll = std::clamp(qm.scroll + qm.velocity * elapsed, 0.f, qm_max_scroll());
+            qm.velocity *= std::pow(0.02f, elapsed);
+            if (std::abs(qm.velocity) < 5.f) qm.velocity = 0.f;
+        }
+        if (ps_hold_active) {
+            ps_hold_elapsed += elapsed;
+            if (ps_hold_elapsed >= kPsHoldSeconds) {
+                ps_hold_active = false;
+                ps_hold_fired = true;
+                topbar_drag = false;
+                open_quick_menu();
+            }
+        }
+    }
+
+    void draw_quick_menu() {
+        float b = 0.f, dy = 0.f;
+        if (!qm_visual(b, dy) || b <= 0.003f) return;
+        sprites_begin();
+        sprites->draw(0, -cx0, -cy0 + dy, cw, ch, {0.16f, 0.16f, 0.16f, b});
+        sprites->draw(0x8c2e658du, -cx0, 272.f + dy, cw, 288.f + cy0, {1.f, 1.f, 1.f, b});
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, GLint(std::floor(ch - (544.f + cy0 + dy))), GLsizei(cw),
+            GLsizei(std::ceil(512.f)));
+        const auto items = qm_items();
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const auto& it = items[i];
+            const float y = kQmTop + it.y - qm.scroll + dy;
+            if (y > 560.f || y + std::max(it.h, 40.f) < 0.f) continue;
+            const bool pressed = qm.press == static_cast<int>(i);
+            switch (it.kind) {
+            case QmKind::separator:
+                draw_plane_div(it.tex, it.x + it.w * .5f, y + it.h * .5f, it.w, it.h, 2, 4,
+                    emucorev::paf::PlaneDivMode::Grid3x3, 0, 0, {kDiv049, kDiv049}, {kDiv049, kDiv049}, {1.f, 1.f, 1.f, b});
+                break;
+            case QmKind::icon:
+                sprites->draw(it.tex, it.x, y, it.w, it.h, {1.f, 1.f, 1.f, b});
+                break;
+            case QmKind::disabled_icon:  // plane_button with enable 0: disabled ButtonBase alpha 0.3
+                sprites->draw(it.tex, it.x, y, it.w, it.h, {1.f, 1.f, 1.f, b * .3f});
+                break;
+            case QmKind::label:
+                draw_host_label_left(it.image, it.x, y, b);
+                break;
+            case QmKind::button_green:
+            case QmKind::button_red: {
+                const std::array<float, 4> colour = it.kind == QmKind::button_green
+                    ? std::array<float, 4>{0.f, 0.6f, 0.1f, b} : std::array<float, 4>{0.78f, 0.f, 0.12f, b};
+                draw_plane_div(0x3d132ed4u, it.x + it.w * .5f, y + it.h * .5f, it.w, it.h, 100, 60,
+                    emucorev::paf::PlaneDivMode::Grid3x3, 7, 7, {kDiv049, kDiv049}, {kDiv049, kDiv049}, colour);
+                if (pressed) {
+                    sprites->set_additive_blend(true);
+                    draw_plane_div(dialog_button_glow_id, it.x + it.w * .5f, y + it.h * .5f, it.w, it.h, 100, 60,
+                        emucorev::paf::PlaneDivMode::Grid3x3, 7, 7, {kDiv049, kDiv049}, {kDiv049, kDiv049}, {1.f, 1.f, 1.f, b});
+                    sprites->set_additive_blend(false);
+                }
+                draw_host_image_centered(it.image, it.x, y, it.w, it.h, {1.f, 1.f, 1.f, b});
+                break;
+            }
+            case QmKind::slider: {
+                draw_plane_div(progress_base_id, it.x + it.w * .5f, y + it.h * .5f, it.w, it.h,
+                    static_cast<std::uint16_t>(shell_transfers::kBarTexWidth), static_cast<std::uint16_t>(shell_transfers::kBarTexHeight),
+                    emucorev::paf::PlaneDivMode::Grid3x1, 1, 1, {.5f, .5f}, {0.f, 0.f}, {0.8f, 0.8f, 0.8f, 0.3f * b});
+                const float knob_x = it.x + it.w * qm_value(it.action);
+                sprites->draw(0x375407d1u, knob_x - 32.f, y + it.h * .5f - 32.f, 64.f, 64.f, {1.f, 1.f, 1.f, b});
+                break;
+            }
+            case QmKind::checkbox: {
+                const float v = qm_checked(it.action) ? .5f : 0.f;
+                sprites->draw_patch(it.tex, it.x, y, it.w, it.h, 0.f, v, 1.f, .5f, {1.f, 1.f, 1.f, b});
+                if (pressed) {
+                    sprites->set_additive_blend(true);
+                    sprites->draw(0xad721c77u, it.x, y, it.w, it.h, {1.f, 1.f, 1.f, b});
+                    sprites->set_additive_blend(false);
+                }
+                break;
+            }
+            case QmKind::composite: {
+                // Style 65e10055 parts: bg 74319925 at the button size, the 80x80 image 90 above the
+                // centre, the label (16 px bold, 160 wide) centred; the on-lamp dc08d24d is not lit.
+                // The radios cannot be switched from here: drawn as a disabled PAF ButtonBase
+                // (libpaf 0x810e203a: colour (1, 1, 1, 0.3), text objects at 2/3 of that alpha and
+                // 0xe6/0x100 brightness).
+                const float a = b * .3f;
+                const float cx = it.x + it.w * .5f, cy = y + it.h * .5f;
+                draw_plane_div(dialog_button_bg_id, cx, cy, it.w, it.h, 100, 60,
+                    emucorev::paf::PlaneDivMode::Grid3x3, 7, 7, {kDiv049, kDiv049}, {kDiv049, kDiv049}, {1.f, 1.f, 1.f, a});
+                sprites->draw(it.tex, cx - 40.f, cy - 90.f - 40.f, 80.f, 80.f, {1.f, 1.f, 1.f, a});
+                draw_host_image_centered(it.image, it.x, y, it.w, it.h, {0.898f, 0.898f, 0.898f, a * 2.f / 3.f});
+                break;
+            }
+            }
+        }
+        glDisable(GL_SCISSOR_TEST);
+        // Close button (fixed, outside the scroll view).
+        const float bx = 480.f - 449.f - 23.f, by = 272.f - 209.f - 23.f + dy;
+        sprites->draw(0x11c027f5u, bx, by, 46.f, 46.f, {1.f, 1.f, 1.f, b});
+        if (qm.close_press) {
+            sprites->set_additive_blend(true);
+            sprites->draw(0xf5b88e4au, bx, by, 46.f, 46.f, {1.f, 1.f, 1.f, b});
+            sprites->set_additive_blend(false);
+        }
+    }
+
+    // A host label raster with its left edge at x, vertically centred on cy (start side mirrored
+    // by the host for right-to-left text).
+    void draw_host_label_left(std::uint32_t id, float x, float cy, float alpha) {
+        float w = 0.f, h = 0.f;
+        {
+            const std::lock_guard lock_guard(status_mutex);
+            const auto it = host_images.find(id);
+            if (it == host_images.end()) return;
+            w = float(it->second.width);
+            h = float(it->second.height);
+        }
+        sprites->draw(id, std::round(x), std::round(cy - h * .5f), w, h, {1.f, 1.f, 1.f, alpha});
+    }
+
+    void qm_apply(const QmItem& it, float px) {
+        if (it.kind == QmKind::slider) {
+            const float v = std::clamp((px - it.x) / it.w, 0.f, 1.f);
+            (it.action == QmAction::brightness ? qm.brightness : qm.music) = v;
+            const std::string value = std::to_string(v);
+            emit_activity_strings(&home_action_callback,
+                it.action == QmAction::brightness ? "qm_brightness" : "qm_music", &value);
+        }
+    }
+
+    int32_t handle_quick_menu_touch(int action, float px, float py) {
+        const auto items = qm_items();
+        const float bx = 480.f - 449.f, by = 272.f - 209.f;
+        if (action == AMOTION_EVENT_ACTION_DOWN) {
+            qm.press = qm.slide = -1;
+            qm.close_press = std::hypot(px - bx, py - by) <= 30.f;
+            qm.down_y = qm.drag_y = py;
+            qm.dragging = false;
+            qm.velocity = 0.f;
+            if (qm.close_press || py < kQmViewTop) return 1;
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                const auto& it = items[i];
+                const float y = kQmTop + it.y - qm.scroll;
+                const bool hit = it.kind == QmKind::slider
+                    ? (px >= it.x - 32.f && px <= it.x + it.w + 32.f && std::abs(py - (y + it.h * .5f)) <= 32.f)
+                    : (px >= it.x && px < it.x + it.w && py >= y && py < y + it.h);
+                if (!hit) continue;
+                if (it.kind == QmKind::slider) { qm.slide = static_cast<int>(i); qm_apply(it, px); return 1; }
+                if (it.kind == QmKind::button_green || it.kind == QmKind::button_red || it.kind == QmKind::checkbox) {
+                    qm.press = static_cast<int>(i);
+                    return 1;
+                }
+            }
+            return 1;
+        }
+        if (action == AMOTION_EVENT_ACTION_MOVE) {
+            if (qm.slide >= 0) { qm_apply(items[static_cast<std::size_t>(qm.slide)], px); return 1; }
+            if (!qm.dragging && std::abs(py - qm.down_y) > 12.f) { qm.dragging = true; qm.press = -1; }
+            if (qm.dragging) {
+                qm.velocity = (qm.drag_y - py) * 60.f;
+                qm.scroll = std::clamp(qm.scroll + (qm.drag_y - py), 0.f, qm_max_scroll());
+                qm.drag_y = py;
+            }
+            return 1;
+        }
+        if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) {
+            const bool up = action == AMOTION_EVENT_ACTION_UP;
+            if (qm.close_press) {
+                qm.close_press = false;
+                if (up && std::hypot(px - bx, py - by) <= 30.f) close_quick_menu();
+                return 1;
+            }
+            const int pressed = std::exchange(qm.press, -1);
+            qm.slide = -1;
+            qm.dragging = false;
+            if (!up || pressed < 0) return 1;
+            const auto& it = items[static_cast<std::size_t>(pressed)];
+            const float y = kQmTop + it.y - qm.scroll;
+            if (!(px >= it.x && px < it.x + it.w && py >= y && py < y + it.h)) return 1;
+            emit_ui_sound(it.kind != QmKind::checkbox || !qm_checked(it.action) ? sound_decide : sound_cancel);
+            switch (it.action) {
+            case QmAction::standby:
+                qm.open = false;
+                relock_shell();
+                break;
+            case QmAction::power_off: {
+                qm.open = false;
+                const std::string none;
+                emit_activity_strings(&home_action_callback, "qm_power_off", &none);
+                break;
+            }
+            case QmAction::mic: {
+                qm.mic_off = !qm.mic_off;
+                const std::string value = qm.mic_off ? "1" : "0";
+                emit_activity_strings(&home_action_callback, "qm_mic", &value);
+                break;
+            }
+            case QmAction::party: qm.party = !qm.party; break;
+            default: break;
+            }
+        }
+        return 1;
+    }
+
+    // Standby: the shell goes back to its lock screen (the folded page at rest).
+    void relock_shell() {
+        lock_anim_state = LockAnimState::idle;
+        home_visible = false;
+        lock_page_alpha = 1.f;
+        lock_exit_z = 0.f;
+        update_lock_fold(lock_fold_point(lock_layout.rest));
+    }
+
+    // PS button: a short press goes Home (the LiveArea deck slides to Home), holding it opens the
+    // quick menu. Gamepads: KEYCODE_BUTTON_MODE (the Home/Guide/Mode key); touch screens: holding
+    // the information bar, whose Home chip is the touch way to Home.
+    static constexpr float kPsHoldSeconds = 0.55f;  // PROVISIONAL: the firmware hold time is not traced
+    bool ps_hold_active = false, ps_hold_fired = false;
+    float ps_hold_elapsed = 0.f;
+    void ps_down() { ps_hold_active = true; ps_hold_fired = false; ps_hold_elapsed = 0.f; }
+    // Returns whether the release was a short press (the caller does the Home action).
+    bool ps_up() {
+        const bool short_press = ps_hold_active && !ps_hold_fired;
+        ps_hold_active = false;
+        return short_press;
+    }
+
     void draw_notification_overlay() {
         if (notif_blend <= 0.003f) return;
         const float b = notif_blend;
@@ -2110,6 +3156,20 @@ struct Window {
             app_screen.key(0, 0, 0, AKEYCODE_BACK, AKEYCODE_BACK);
             return true;
         }
+        if (qm.open) {
+            close_quick_menu();
+            return true;
+        }
+        if (home_dialog.open) {
+            // Back is the negative button (Cancel of a confirmation, the only button otherwise).
+            activate_home_dialog_button(0);
+            return true;
+        }
+        if (callout_open) {
+            callout_open = false;
+            emit_ui_sound(sound_cancel);
+            return true;
+        }
         if (notif_open) {
             if (!notif_confirm_key.empty()) {
                 notif_confirm_key.clear();
@@ -2196,6 +3256,8 @@ struct Window {
 
         livearea_deck.step(elapsed);
         edit_visual.step(elapsed);
+        step_home_dialog(elapsed);
+        step_quick_menu(elapsed);
         apply_pending_app_pages();
         app_screen.step(elapsed);
         step_launch(elapsed);
@@ -2255,9 +3317,12 @@ struct Window {
     }
 
     int32_t handle_app_input(AInputEvent* event) {
+        if (app_popup.open) return handle_app_popup_input(event);
         if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY) {
             if (AKeyEvent_getAction(event) != AKEY_EVENT_ACTION_DOWN) return 1;
             int key = AKeyEvent_getKeyCode(event);
+            if (app_screen.extra_key(key == AKEYCODE_DPAD_LEFT, key == AKEYCODE_DPAD_RIGHT, key == AKEYCODE_BUTTON_Y))
+                return 1;
             if (key == AKEYCODE_ENTER || key == AKEYCODE_DPAD_CENTER) key = AKEYCODE_BUTTON_A;
             if (key == AKEYCODE_ESCAPE || key == AKEYCODE_BACK) key = AKEYCODE_BUTTON_B;
             app_screen.key(AKEYCODE_DPAD_UP, AKEYCODE_DPAD_DOWN, AKEYCODE_BUTTON_A, AKEYCODE_BUTTON_B, key);
@@ -2284,9 +3349,41 @@ struct Window {
         if (app_screen.active()) return handle_app_input(event);
 
         if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY) {
+            const int key = AKeyEvent_getKeyCode(event);
+            // PS button (gamepad Home/Guide/Mode key): short press Home, hold for the quick menu.
+            if (key == AKEYCODE_BUTTON_MODE) {
+                if (AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_DOWN) {
+                    if (AKeyEvent_getRepeatCount(event) == 0) ps_down();
+                } else if (AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_UP && ps_up()) {
+                    if (qm.open) close_quick_menu();
+                    else if (!livearea_deck.is_home_active() && livearea_deck.slide_to_home()) emit_ui_sound(sound_page_scroll);
+                }
+                return 1;
+            }
             if (AKeyEvent_getAction(event) != AKEY_EVENT_ACTION_DOWN || AKeyEvent_getRepeatCount(event) != 0)
                 return 0;
-            const int key = AKeyEvent_getKeyCode(event);
+            if (qm.open) {
+                if (key == AKEYCODE_BACK || key == AKEYCODE_BUTTON_B || key == AKEYCODE_ESCAPE) close_quick_menu();
+                return 1;
+            }
+            if (home_dialog.open) {
+                if (key == AKEYCODE_BACK || key == AKEYCODE_BUTTON_B || key == AKEYCODE_ESCAPE) {
+                    activate_home_dialog_button(0);
+                } else if (key == AKEYCODE_BUTTON_A || key == AKEYCODE_ENTER) {
+                    if (home_dialog.key_focus) activate_home_dialog_button(home_dialog.focus);
+                    else home_dialog.key_focus = true;
+                } else if ((key == AKEYCODE_DPAD_LEFT || key == AKEYCODE_DPAD_RIGHT) && home_dialog.buttons > 1) {
+                    home_dialog.key_focus = true;
+                    const int next = std::clamp(home_dialog.focus + (key == AKEYCODE_DPAD_LEFT ? -1 : 1),
+                        0, home_dialog.buttons - 1);
+                    if (next != home_dialog.focus) emit_ui_sound(sound_focus);
+                    home_dialog.focus = next;
+                } else if (key == AKEYCODE_DPAD_UP || key == AKEYCODE_DPAD_DOWN) {
+                    home_dialog.scroll = std::clamp(home_dialog.scroll + (key == AKEYCODE_DPAD_UP ? -40.f : 40.f),
+                        0.f, home_dialog_max_scroll());
+                }
+                return 1;
+            }
             if (notif_open) {
                 if (key == AKEYCODE_BACK || key == AKEYCODE_BUTTON_B || key == AKEYCODE_ESCAPE
                     || key == AKEYCODE_BUTTON_A || key == AKEYCODE_ENTER) {
@@ -2394,6 +3491,31 @@ struct Window {
         const auto [px, py] = to_content(AMotionEvent_getX(event, 0), AMotionEvent_getY(event, 0));
         const std::int64_t event_ns = AMotionEvent_getEventTime(event);
 
+        // Quick menu: modal while shown.
+        if (qm.open) return handle_quick_menu_touch(action, px, py);
+        if (qm.closing) return 1;
+        // Holding the information bar opens the quick menu (the touch PS button, see ps_down).
+        if (action == AMOTION_EVENT_ACTION_DOWN && py - canvas_top() < 36.f && !edit_visual.edit_mode) ps_down();
+        else if (action == AMOTION_EVENT_ACTION_MOVE && ps_hold_active
+            && std::hypot(px - home_touch_start.x, py - home_touch_start.y) > 28.f) ps_hold_active = false;
+        else if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) {
+            ps_up();
+            if (ps_hold_fired) { ps_hold_fired = false; topbar_drag = false; return 1; }
+        }
+        // Home dialog: modal while shown.
+        if (home_dialog.open) return handle_home_dialog_touch(action, px, py);
+        // A pressed option item: chosen when the touch ends on it.
+        if (callout_open && callout_press >= 0 && action != AMOTION_EVENT_ACTION_DOWN) {
+            if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) {
+                const auto options = callout_options();
+                const int pressed = std::exchange(callout_press, -1);
+                if (action == AMOTION_EVENT_ACTION_UP && callout_option_at(px, py, options) == pressed
+                    && pressed < static_cast<int>(options.size()))
+                    handle_home_option(options[static_cast<std::size_t>(pressed)]);
+            }
+            return 1;
+        }
+
         // Folder overlay modal input
         if (edit_visual.folder_open) {
             const auto* folder = desktop.entry_at(
@@ -2416,6 +3538,24 @@ struct Window {
                 return 1;
             }
             if (action == AMOTION_EVENT_ACTION_UP) {
+                const bool outside = px < 62.f || px > 898.f || py < 56.f || py > 512.f;
+                if (edit_visual.edit_mode && outside && folder && folder_touch_idx >= 0
+                    && folder_touch_idx < static_cast<int>(folder->members.size())) {
+                    // Dragged off the folder in edit mode: the application goes back onto a Home
+                    // page; a folder left empty is removed (HomeDesktopState::remove_from_folder).
+                    const int member = std::exchange(folder_touch_idx, -1);
+                    const int cat_idx = folder->members[static_cast<std::size_t>(member)];
+                    const int folder_page = edit_visual.open_folder_page, folder_slot = edit_visual.open_folder_slot;
+                    if (desktop.remove_from_folder(folder_page, folder_slot, member)) {
+                        name_extracted_app(cat_idx);
+                        if (!desktop.entry_at(folder_page, folder_slot)) edit_visual.close_folder();
+                        home_scroll.set_page_count(desktop.page_count());
+                        sync_visual_slots_with_desktop();
+                        persist_home_layout();
+                        emit_ui_sound(sound_decide);
+                    }
+                    return 1;
+                }
                 if (folder && folder_touch_idx >= 0
                     && folder_touch_idx < static_cast<int>(folder->members.size())
                     && std::hypot(px - home_touch_start.x, py - home_touch_start.y) < 30.f) {
@@ -2478,20 +3618,11 @@ struct Window {
             // Edit mode pointer down: callout, '...', corners, or bubble pick-up.
             if (livearea_deck.is_home_active() && edit_visual.edit_mode) {
                 if (callout_open) {
-                    const auto* c_target = desktop.entry_at(callout_page, callout_slot);
-                    const float cx = std::clamp(callout_x + 42.f, 118.f, 840.f);
-                    const float cy = std::clamp(callout_y - 68.f, 56.f, 430.f);
-                    if (c_target && std::abs(px - cx) <= 104.f && std::abs(py - cy) <= 46.f) {
-                        if (c_target->kind == emucorev::paf::HomeEntryKind::folder) {
-                            desktop.ungroup_folder(callout_page, callout_slot);
-                        } else {
-                            desktop.create_folder_at(callout_page, callout_slot, current_default_folder_title());
-                        }
-                        callout_open = false;
-                        home_scroll.set_page_count(desktop.page_count());
-                        sync_visual_slots_with_desktop();
-                        persist_home_layout();
-                        emit_ui_sound(sound_decide);
+                    const auto options = callout_options();
+                    // An item is pressed (its glow shows) and chosen when released on it.
+                    const int hit = callout_option_at(px, py, options);
+                    if (hit >= 0) {
+                        callout_press = hit;
                         return 1;
                     }
                     callout_open = false;
@@ -2507,9 +3638,10 @@ struct Window {
                     return 1;
                 }
                 if (px >= edge_right() - 156.f && px <= edge_right() - 84.f && py > edge_bottom() - 68.f) {
-                    // As on the Vita: the wallpaper tool picks a background image.
+                    // As on the Vita: the wallpaper tool chooses the background of this page.
                     emit_ui_sound(sound_decide);
-                    emit_activity_strings(&exit_request_callback, "wallpaper", nullptr);
+                    emit_activity_strings(&exit_request_callback,
+                        "wallpaper:" + std::to_string(home_scroll.current_page()), nullptr);
                     return 1;
                 }
                 if (px > edge_right() - 84.f && py > edge_bottom() - 68.f) {
@@ -2532,9 +3664,10 @@ struct Window {
                 for (int p = p_min; p <= p_max; ++p) {
                     for (int s = 0; s < emucorev::paf::kHomeSlotsPerPage; ++s) {
                         const auto* entry = desktop.entry_at(p, s);
-                        if (!entry) continue;
+                        if (!entry || removing_bubbles.contains(entry->id)) continue;
                         const auto pos = entry_screen_position(p, s, entry->id);
-                        if (std::hypot(px - (pos.x + 46.f), py - (pos.y - 36.f)) <= 24.f) {
+                        if (entry->kind == emucorev::paf::HomeEntryKind::app
+                            && std::hypot(px - (pos.x + 46.f), py - (pos.y - 36.f)) <= 24.f) {
                             callout_open = true;
                             callout_page = p;
                             callout_slot = s;
@@ -2633,7 +3766,18 @@ struct Window {
                 edit_drag_active = false;
                 if (action == AMOTION_EVENT_ACTION_UP) {
                     const auto [dp, ds] = hit_test_home_slot(px, py, 76.f);
-                    if (dp >= 0 && (dp != edit_drag_src_page || ds != edit_drag_src_slot)) {
+                    const auto* tapped = desktop.entry_at(edit_drag_src_page, edit_drag_src_slot);
+                    if (tapped && tapped->kind == emucorev::paf::HomeEntryKind::folder
+                        && dp == edit_drag_src_page && ds == edit_drag_src_slot
+                        && std::hypot(px - home_touch_start.x, py - home_touch_start.y) < 30.f) {
+                        // A folder tapped in edit mode opens; its applications are taken out by
+                        // dragging them off the folder (an emptied folder disappears).
+                        const auto pos = entry_screen_position(dp, ds, tapped->id);
+                        folder_focus_idx = 0;
+                        folder_touch_idx = -1;
+                        edit_visual.open_folder(dp, ds, pos.x, pos.y);
+                        emit_ui_sound(sound_decide);
+                    } else if (dp >= 0 && (dp != edit_drag_src_page || ds != edit_drag_src_slot)) {
                         const auto* src_e = desktop.entry_at(edit_drag_src_page, edit_drag_src_slot);
                         const bool allow_folder = src_e && src_e->kind == emucorev::paf::HomeEntryKind::app;
                         if (desktop.drop_onto_slot(edit_drag_src_page, edit_drag_src_slot,
@@ -2890,9 +4034,11 @@ struct Window {
 
     void tick_wave(float elapsed) {
         {
-            // A photo/theme background replaces the wave: do not build or simulate what is never drawn.
+            // Photo/theme backgrounds on every page replace the wave: do not build or simulate what is never drawn.
             const std::lock_guard lock_guard(status_mutex);
-            if (!home_wallpaper_ids.empty()) return;
+            if (!home_wallpaper_ids.empty()
+                && std::find(home_wallpaper_ids.begin(), home_wallpaper_ids.end(), 0u) == home_wallpaper_ids.end())
+                return;
         }
         ensure_wave();
         wave->step(elapsed);
@@ -2932,8 +4078,24 @@ struct Window {
                 const float w = iw * scale, h = ih * scale;
                 sprites->draw(id, 480.f - w * .5f, 272.f - h * .5f, w, h, {1.f, 1.f, 1.f, alpha});
             };
-            draw_cover(image_for(p0), 1.f);
-            if (t > 0.001f && image_for(p0 + 1) != image_for(p0)) draw_cover(image_for(p0 + 1), t);
+            const std::uint32_t a = image_for(p0);
+            const std::uint32_t b = t > 0.001f ? image_for(p0 + 1) : a;
+            if (a && b) {
+                draw_cover(a, 1.f);
+                if (b != a) draw_cover(b, t);
+                return;
+            }
+            // A page without its own image shows the wave: drawn first, the image page fades over it.
+            ensure_wave();
+            wave->draw(target, std::uint32_t(target_w), std::uint32_t(target_h));
+            glBindFramebuffer(GL_FRAMEBUFFER, target);
+            glViewport(0, 0, target_w, target_h);
+            glDepthMask(GL_TRUE);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            glDepthMask(GL_FALSE);
+            sprites_begin();
+            if (a) draw_cover(a, 1.f - t);
+            if (b) draw_cover(b, t);
             return;
         }
         ensure_wave();
@@ -3121,7 +4283,7 @@ struct Window {
             // The orb is a corner element: it stays flush with the physical
             // corner (a rounded panel corner trims it like the Vita bezel).
             // Lit orb (e062c41f) while a transfer entry has news the list has not shown yet.
-            sprites->draw(shell_transfers::needs_attention(transfers, transfers_seen)
+            sprites->draw(notification_alerts.load() && shell_transfers::needs_attention(transfers, transfers_seen)
                     ? notif_orb_lit_id : status_notif_orb_idle_id,
                 cw - 72.f * orb_scale, bar_y, 72.f * orb_scale, 70.f * orb_scale);
             const float glow_alpha = 0.03f + 0.08f * (0.5f + 0.5f * std::sin(status_orb_phase));
@@ -3359,7 +4521,10 @@ struct Window {
                     draw_livearea_and_home_composition();
                 }
                 app_screen.draw(*sprites, app_canvas());
+                draw_app_popup();
+                draw_home_dialog();
                 draw_notification_overlay();
+                draw_quick_menu();
             }
             draw_lock();
             draw_status(charging_texture);
@@ -3370,7 +4535,10 @@ struct Window {
                 draw_livearea_and_home_composition();
             }
             app_screen.draw(*sprites, app_canvas());
+            draw_app_popup();
+            draw_home_dialog();
             draw_notification_overlay();
+            draw_quick_menu();
             draw_status(charging_texture);
             draw_launch_overlay();
         } else if (preview_scene.load() == 4) {
@@ -3603,6 +4771,54 @@ Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeSetDefaultFolder
     env->ReleaseStringUTFChars(title, text);
 }
 
+// Shows a Home dialog. The host uploaded its content (home_dialog_content_id) and button labels
+// (home_dialog_button_ids) first; buttons: 0 (a waiting dialog with the busy indicator), 1, or 2
+// (Cancel, OK).
+extern "C" JNIEXPORT void JNICALL
+Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeHomeDialog(JNIEnv* env, jobject,
+    jstring action, jstring title_id, jint content_w, jint content_h, jint buttons) {
+    if (!action || !title_id || content_w < 0 || content_h < 0 || buttons < 0 || buttons > 2) return;
+    auto read = [&](jstring value) {
+        const char* chars = env->GetStringUTFChars(value, nullptr);
+        std::string result = chars ? chars : "";
+        if (chars) env->ReleaseStringUTFChars(value, chars);
+        return result;
+    };
+    PendingHomeDialog request{read(action), read(title_id), static_cast<float>(content_w),
+        static_cast<float>(content_h), buttons};
+    const std::lock_guard lock(status_mutex);
+    pending_home_dialog = std::move(request);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeHomeDialogClose(JNIEnv*, jobject) {
+    const std::lock_guard lock(status_mutex);
+    pending_home_dialog.reset();
+    pending_home_dialog_close = true;
+}
+
+// Window brightness and shell music volume (0..1) shown by the quick menu sliders.
+extern "C" JNIEXPORT void JNICALL
+Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeQuickMenuValues(JNIEnv*, jobject,
+    jfloat brightness, jfloat music, jboolean mic_off) {
+    const std::lock_guard lock(status_mutex);
+    host_quick_menu_brightness = std::clamp(static_cast<float>(brightness), 0.f, 1.f);
+    host_quick_menu_music = std::clamp(static_cast<float>(music), 0.f, 1.f);
+    host_quick_menu_mic_off = mic_off == JNI_TRUE;
+}
+
+// The host deleted the title: its dialog closes and its bubble leaves Home.
+extern "C" JNIEXPORT void JNICALL
+Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeHomeTitleDeleted(JNIEnv* env, jobject, jstring title_id) {
+    if (!title_id) return;
+    const char* chars = env->GetStringUTFChars(title_id, nullptr);
+    if (!chars) return;
+    std::string id(chars);
+    env->ReleaseStringUTFChars(title_id, chars);
+    const std::lock_guard lock(status_mutex);
+    pending_deleted_titles.push_back(std::move(id));
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativePreviewReady(JNIEnv*, jobject, jint scene) {
     if (scene < 0 || scene > 4) return;
@@ -3634,12 +4850,12 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeAppPage(JNIEnv* env, jobject,
     jstring app, jint key, jint transition, jint background, jint header, jfloatArray header_rect,
     jfloatArray list_rect, jintArray row_images, jintArray row_plates, jintArray row_glows,
-    jfloatArray row_geometry, jbooleanArray row_selectable, jint focus) {
+    jfloatArray row_geometry, jbooleanArray row_selectable, jint focus, jboolean options) {
     if (!app || !header_rect || !list_rect || !row_images || !row_plates || !row_glows || !row_geometry
         || !row_selectable || env->GetArrayLength(header_rect) != 4 || env->GetArrayLength(list_rect) != 4) return;
     const jsize n = env->GetArrayLength(row_images);
     if (n > 4096 || env->GetArrayLength(row_plates) != n || env->GetArrayLength(row_glows) != n
-        || env->GetArrayLength(row_selectable) != n || env->GetArrayLength(row_geometry) != n * 5) return;
+        || env->GetArrayLength(row_selectable) != n || env->GetArrayLength(row_geometry) != n * 6) return;
     shell_app::Page page;
     const char* app_text = env->GetStringUTFChars(app, nullptr);
     if (!app_text) return;
@@ -3652,18 +4868,18 @@ Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeAppPage(JNIEnv* 
     env->GetFloatArrayRegion(list_rect, 0, 4, page.list_rect.data());
     const auto count = static_cast<std::size_t>(n);
     std::vector<jint> images(count), plates(count), glows(count);
-    std::vector<jfloat> geometry(count * 5);
+    std::vector<jfloat> geometry(count * 6);
     std::vector<jboolean> selectable(count);
     if (n) {
         env->GetIntArrayRegion(row_images, 0, n, images.data());
         env->GetIntArrayRegion(row_plates, 0, n, plates.data());
         env->GetIntArrayRegion(row_glows, 0, n, glows.data());
-        env->GetFloatArrayRegion(row_geometry, 0, n * 5, geometry.data());
+        env->GetFloatArrayRegion(row_geometry, 0, n * 6, geometry.data());
         env->GetBooleanArrayRegion(row_selectable, 0, n, selectable.data());
     }
     page.rows.reserve(std::size_t(n));
     for (jsize i = 0; i < n; ++i) {
-        const auto g = geometry.data() + std::size_t(i) * 5;
+        const auto g = geometry.data() + std::size_t(i) * 6;
         shell_app::Row row;
         row.image = std::uint32_t(images[std::size_t(i)]);
         row.plate = std::uint32_t(plates[std::size_t(i)]);
@@ -3671,9 +4887,11 @@ Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeAppPage(JNIEnv* 
         row.x = g[0]; row.width = g[1]; row.height = std::max(1.f, g[2]);
         row.image_width = g[3]; row.image_height = g[4];
         row.selectable = selectable[std::size_t(i)] == JNI_TRUE;
+        row.slider = g[5];
         page.rows.push_back(row);
     }
     page.focus = (focus >= 0 && focus < n) ? focus : -1;
+    page.options = options == JNI_TRUE;
     const std::lock_guard lock(status_mutex);
     pending_app_pages.push_back({std::move(page), transition});
     if (native_preview_looper) ALooper_wake(native_preview_looper);
@@ -3702,7 +4920,9 @@ Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeSetHomeTheme(JNI
         const jsize n = std::min<jsize>(env->GetArrayLength(wallpapers), 10);
         std::vector<jint> values(static_cast<std::size_t>(n));
         if (n) env->GetIntArrayRegion(wallpapers, 0, n, values.data());
-        for (const auto v : values) if (v) ids.push_back(std::uint32_t(v));
+        for (const auto v : values) ids.push_back(std::uint32_t(v));
+        // No page with an image: the wave everywhere.
+        if (std::find_if(ids.begin(), ids.end(), [](std::uint32_t id) { return id != 0; }) == ids.end()) ids.clear();
     }
     const std::lock_guard lock(status_mutex);
     home_wallpaper_ids = std::move(ids);
@@ -3719,6 +4939,40 @@ Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeAppClose(JNIEnv*
     const std::lock_guard lock(status_mutex);
     pending_app_close = true;
     if (native_preview_looper) ALooper_wake(native_preview_looper);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeAppPopup(JNIEnv* env, jobject,
+    jintArray labels, jint row, jfloat min_width, jint focus) {
+    if (!labels) return;
+    const jsize n = std::min<jsize>(env->GetArrayLength(labels), 64);
+    std::vector<jint> values(static_cast<std::size_t>(n));
+    if (n) env->GetIntArrayRegion(labels, 0, n, values.data());
+    PendingAppPopup popup;
+    for (const auto v : values) popup.labels.push_back(std::uint32_t(v));
+    popup.row = row;
+    popup.min_width = min_width;
+    popup.focus = focus;
+    const std::lock_guard lock(status_mutex);
+    pending_app_popups.push_back(std::move(popup));
+    if (native_preview_looper) ALooper_wake(native_preview_looper);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeEnterHomeEditMode(JNIEnv*, jobject) {
+    const std::lock_guard lock(status_mutex);
+    pending_enter_home_edit = true;
+    if (native_preview_looper) ALooper_wake(native_preview_looper);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeSetNotificationAlerts(JNIEnv*, jobject, jboolean on) {
+    notification_alerts.store(on);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeLastInputUptime(JNIEnv*, jobject) {
+    return jlong(last_input_uptime_ms.load());
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -3826,6 +5080,8 @@ void android_main(android_app* app) {
         static_cast<Preview*>(state->userData)->command(state, command);
     };
     app->onInputEvent = [](android_app* state, AInputEvent* event) -> int32_t {
+        last_input_uptime_ms.store(std::int64_t(AInputEvent_getType(event) == AINPUT_EVENT_TYPE_MOTION
+            ? AMotionEvent_getEventTime(event) : AKeyEvent_getEventTime(event)) / 1000000);
         auto& preview = *static_cast<Preview*>(state->userData);
         if (!preview.active()) return 0;
         const int scene = preview_scene.load();
@@ -3875,22 +5131,24 @@ void android_main(android_app* app) {
 extern "C" JNIEXPORT void JNICALL
 Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeHomeCatalog(JNIEnv* env, jobject activity,
     jobjectArray ids, jobjectArray titles, jobjectArray content_ids,
-    jintArray icon_image_ids, jintArray label_image_ids) {
-    if (!ids || !titles || !content_ids || !icon_image_ids || !label_image_ids) {
+    jintArray icon_image_ids, jintArray label_image_ids, jintArray flag_values) {
+    if (!ids || !titles || !content_ids || !icon_image_ids || !label_image_ids || !flag_values) {
         env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Missing Home catalog array");
         return;
     }
     const jsize count = env->GetArrayLength(ids);
     if (count > 512 || env->GetArrayLength(titles) != count
         || env->GetArrayLength(content_ids) != count || env->GetArrayLength(icon_image_ids) != count
-        || env->GetArrayLength(label_image_ids) != count) {
+        || env->GetArrayLength(label_image_ids) != count || env->GetArrayLength(flag_values) != count) {
         env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), "Invalid Home catalog lengths");
         return;
     }
-    std::vector<jint> icons(static_cast<std::size_t>(count)), labels(static_cast<std::size_t>(count));
+    std::vector<jint> icons(static_cast<std::size_t>(count)), labels(static_cast<std::size_t>(count)),
+        flags(static_cast<std::size_t>(count));
     if (count) {
         env->GetIntArrayRegion(icon_image_ids, 0, count, icons.data());
         env->GetIntArrayRegion(label_image_ids, 0, count, labels.data());
+        env->GetIntArrayRegion(flag_values, 0, count, flags.data());
     }
     if (env->ExceptionCheck()) return;
     auto read_string = [&](jobjectArray array, jsize index, bool required) {
@@ -3911,7 +5169,8 @@ Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeHomeCatalog(JNIE
         for (jsize i = 0; i < count; ++i) {
             next.push_back({read_string(ids, i, true), read_string(titles, i, true), read_string(content_ids, i, false),
                 static_cast<std::uint32_t>(icons[static_cast<std::size_t>(i)]),
-                static_cast<std::uint32_t>(labels[static_cast<std::size_t>(i)])});
+                static_cast<std::uint32_t>(labels[static_cast<std::size_t>(i)]),
+                static_cast<std::uint32_t>(flags[static_cast<std::size_t>(i)])});
         }
         {
             const std::lock_guard lock_guard(status_mutex);
@@ -3945,6 +5204,9 @@ Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeHomeCatalog(JNIE
         const auto transfer_cb = activity_class
             ? env->GetMethodID(activity_class, "onNativeTransferAction", "(Ljava/lang/String;Ljava/lang/String;)V") : nullptr;
         if (env->ExceptionCheck()) env->ExceptionClear();
+        const auto home_action_cb = activity_class
+            ? env->GetMethodID(activity_class, "onNativeHomeAction", "(Ljava/lang/String;Ljava/lang/String;)V") : nullptr;
+        if (env->ExceptionCheck()) env->ExceptionClear();
         jobject activity_global = (callback || sound_cb || save_cb) ? env->NewGlobalRef(activity) : nullptr;
         if (activity_class) env->DeleteLocalRef(activity_class);
         if (activity_global && vm) {
@@ -3960,6 +5222,7 @@ Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeHomeCatalog(JNIE
             ui_sound_callback = sound_cb;
             save_home_layout_callback = save_cb;
             transfer_action_callback = transfer_cb;
+            home_action_callback = home_action_cb;
         } else if (activity_global) env->DeleteGlobalRef(activity_global);
     } catch (const std::exception& error) {
         env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), error.what());
@@ -4163,5 +5426,6 @@ Java_com_sbro_emucorev_nativeui_shell_NativeShellActivity_nativeReleaseHomeCallb
     ui_sound_callback = nullptr;
     save_home_layout_callback = nullptr;
     transfer_action_callback = nullptr;
+    home_action_callback = nullptr;
     preview_java_vm = nullptr;
 }

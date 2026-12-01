@@ -46,6 +46,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <future>
 #include <shared_mutex>
 #include <string_view>
 #include <variant>
@@ -797,6 +798,7 @@ bool VKSurfaceCache::try_transfer_color_gpu(MemState &mem, const ColorTransferKi
                 context.pending_buffer_syncs.push_back(*request);
         }
     }
+    context.transfer_unsubmitted = true;
 
     LOG_INFO_ONCE("Colour transfer ({}) done on the GPU: {}x{} RGBA8", kind == ColorTransferKind::Copy ? "copy" : kind == ColorTransferKind::Downscale ? "downscale" : "fill", dst_rect->w, dst_rect->h);
     return true;
@@ -1533,9 +1535,10 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
                 ecv::oracle::gpu::rt_surface("REUSE", ite->first, info.total_bytes, info.original_width, info.original_height,
                     static_cast<uint32_t>(info.format), info.stride_bytes, static_cast<uint32_t>(info.tiling), oracle_was_dirty, oracle_was_dirty, oracle_prev_lfr);
 #endif
-            // if this surface has not been rendered to for the last 60 frames, consider it is not safe not to render all shaders to it
-            constexpr uint64_t big_delay_between_frames = 60;
-            state.pipeline_cache.can_use_deferred_compilation = context->frame_timestamp - info.last_frame_rendered < big_delay_between_frames;
+            // a draw skipped while its pipeline compiles is only acceptable on a surface that is redrawn every displayed frame: rendered
+            // within the last MAX_FRAMES_RENDERING + 1 frames (a swap chain of up to three buffers renders each one every third frame)
+            constexpr uint64_t redraw_window_frames = MAX_FRAMES_RENDERING + 1;
+            state.pipeline_cache.can_use_deferred_compilation = context->frame_timestamp - info.last_frame_rendered <= redraw_window_frames;
             info.last_frame_rendered = context->frame_timestamp;
             info.last_scene_rendered = context->scene_timestamp;
 
@@ -3188,6 +3191,77 @@ bool VKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
         cpu_surfaces_changed.push_back(target_address);
 
     return true;
+}
+
+void VKSurfaceCache::wait_pending_writes(Address first, Address end) {
+    if (!state.features.enable_memory_mapping || state.disable_surface_sync || first >= end)
+        return;
+    const VKContext &context = *static_cast<VKContext *>(state.context);
+    bool pending = false;
+    for (const Address changed : cpu_surfaces_changed) {
+        if (changed >= first && changed < end) {
+            pending = true;
+            break;
+        }
+    }
+    if (!pending) {
+        for (const auto &[address, info] : color_address_lookup) {
+            if (address >= end)
+                break;
+            if (info != nullptr && static_cast<uint64_t>(address) + info->total_bytes > first
+                && info->last_frame_rendered + MAX_FRAMES_RENDERING > context.frame_timestamp) {
+                pending = true;
+                break;
+            }
+        }
+    }
+    if (!pending)
+        return;
+    // behind every submitted scene's fence and the write-backs queued with it (abort-aware, like renderer::finish)
+    auto promise = std::make_shared<std::promise<void>>();
+    std::future<void> future = promise->get_future();
+    state.request_queue.push(CallbackRequest{ new CallbackRequestFunction([promise]() { promise->set_value(); }), /* wait_for_gpu = */ true });
+    while (future.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+        if (state.render_abort.load(std::memory_order_relaxed) || state.request_queue.is_aborted())
+            return;
+    }
+}
+
+void VKSurfaceCache::submit_recorded_transfers(VKContext &context) {
+    if (!context.transfer_unsubmitted || !state.features.enable_memory_mapping)
+        return;
+    context.transfer_unsubmitted = false;
+
+    // the open segment holds the transfer: end it (it joins the pending command buffers) and continue the scene in a new one
+    end_open_segment(context);
+    vk::CommandBuffer host_cmd = nullptr;
+    vk::Fence fence = state.device.createFence({});
+    {
+        std::lock_guard<std::mutex> lock(state.multithread_pool_mutex);
+        host_cmd = vkutil::create_single_time_command(state.device, state.multithread_command_pool);
+        // the write-back into mapped guest memory -> host reads after the fence (a fence wait alone does not make it visible)
+        vkutil::sync::Batch to_host;
+        to_host.global(vkutil::sync::S::eAllCommands, vkutil::sync::A::eMemoryWrite, vkutil::sync::S::eHost, vkutil::sync::A::eHostRead);
+        to_host.flush(host_cmd);
+        host_cmd.end();
+    }
+    submit_after_pending(context, host_cmd, fence);
+
+    CallbackRequestFunction wait_callback = [&state = this->state, fence, host_cmd]() {
+        auto result = state.device.waitForFences(fence, vk::True, std::numeric_limits<uint64_t>::max());
+        if (result != vk::Result::eSuccess)
+            LOG_ERROR("Could not wait for fences.");
+        state.device.destroyFence(fence);
+
+        std::lock_guard<std::mutex> lock(state.multithread_pool_mutex);
+        state.device.freeCommandBuffers(state.multithread_command_pool, host_cmd);
+    };
+    state.request_queue.push(CallbackRequest{ new CallbackRequestFunction(std::move(wait_callback)) });
+
+    // the guest-memory side of the transfers' write-backs, behind that fence
+    for (const BufferSyncRequest &request : context.pending_buffer_syncs)
+        state.request_queue.push(request);
+    context.pending_buffer_syncs.clear();
 }
 
 void VKSurfaceCache::submit_immediate_surface_sync(ColorSurfaceCacheInfo &surface, MemState *mem, Address sync_addr, uint32_t sync_size) {

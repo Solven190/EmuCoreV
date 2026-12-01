@@ -118,6 +118,8 @@ bool schema(const CommandSnapshot &s, size_t &size, std::string &error) {
     case CommandOpcode::SignalSyncObject:
     case CommandOpcode::WaitSyncObject: size = 8; break;
     case CommandOpcode::SetContext: size = 0; break;
+    case CommandOpcode::RingSegmentEnd: size = sizeof(uint64_t) + 1; valid = boolean(sizeof(uint64_t)); break;
+    case CommandOpcode::SceneDepthStencilLoad: size = 2 * sizeof(uint32_t) + 2; valid = boolean(8) && boolean(9); break;
     case CommandOpcode::SetState: {
         const auto state = read<GXMState>(s.data.data(), 0);
         constexpr size_t h = sizeof(GXMState);
@@ -149,6 +151,7 @@ bool schema(const CommandSnapshot &s, size_t &size, std::string &error) {
         case GXMState::VisibilityBuffer: size = h + 8; break;
         case GXMState::VisibilityIndex:
         case GXMState::VisibilityIndexBack: size = h + 6; valid = boolean(h + 4) && boolean(h + 5); break;
+        case GXMState::MteControl: size = h + 8; valid = boolean(h) && boolean(h + 1) && boolean(h + 2) && boolean(h + 3); break;
         default: valid = false; size = 0; break;
         }
         break;
@@ -415,6 +418,10 @@ bool capture_command_snapshot(const Command &cmd, const SnapshotTargetAddress &t
         size_t size = 0;
         if (!schema(s, size, error)) return false;
         std::fill(s.data.begin() + size, s.data.end(), 0);
+        // the default uniform ring tracker (gxm/ring_reuse.h) is transient and starts empty after a load: a saved segment end
+        // releases nothing (segment 0), its flush still applies
+        if (cmd.opcode == CommandOpcode::RingSegmentEnd)
+            std::fill(s.data.begin(), s.data.begin() + sizeof(uint64_t), 0);
     }
     if (!validate_command_snapshot(s, error)) return false;
     out = std::move(s);

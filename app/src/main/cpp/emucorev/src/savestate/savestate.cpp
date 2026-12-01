@@ -892,7 +892,10 @@ bool write_gxm(EmuEnvState &emuenv, Writer &writer, std::string &error) {
         for (const auto &[producer, pending] : gxm.pending_display_submissions)
             snapshot.display_submissions.emplace_back(producer, *pending);
     }
-    snapshot.regions = gxm.memory_mapped_regions;
+    {
+        const std::shared_lock lock(gxm.memory_mapped_regions_mutex);
+        snapshot.regions = gxm.memory_mapped_regions;
+    }
 
     BufferWriter buffer;
     if (!encode_gxm_state(snapshot, buffer, error))
@@ -2483,6 +2486,7 @@ Result load_state(EmuEnvState &emuenv, const fs::path &path, bool allow_cross_se
     register_display_wait_continuations(emuenv.display, kernel);
     register_audio_wait_handlers(kernel, emuenv.audio, emuenv.mem);
     gxm::register_display_queue_wait_handlers(emuenv);
+    gxm::register_ring_reuse_wait_handlers(emuenv);
     renderer::register_finish_wait_handlers(kernel, *emuenv.renderer);
     for (const auto &snapshot : deferred_threads) {
         if (!snapshot.registered)
