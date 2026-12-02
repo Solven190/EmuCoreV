@@ -34,6 +34,7 @@
 #include <renderer/vulkan/gxm_to_vulkan.h>
 #include <renderer/vulkan/uniform_slack.h>
 #include <renderer/vulkan/vertex_stream.h>
+#include <shader/vertex_pull.h>
 
 #include <config/state.h>
 #include <spdlog/fmt/bin_to_hex.h>
@@ -41,6 +42,7 @@
 #include <util/log.h>
 #if ECV_ORACLE
 #include <ecv_gpu_trace.h>
+#include <ecv_read_watch.h> // oracle: guest memory read/write watch (debug builds only)
 #endif
 #if ECV_LAB_PROF
 #include <ecv_prof.h>
@@ -213,6 +215,9 @@ void mid_scene_flush(VKContext &context, const SceGxmNotification notification, 
         vkutil::sync::Batch batch;
         batch.global(vkutil::sync::S::eVertexShader, vkutil::sync::A::eShaderWrite,
             vkutil::sync::S::eVertexInput, vkutil::sync::A::eVertexAttributeRead);
+        // the vertex shader also reads the streams it pulls itself
+        batch.global(vkutil::sync::S::eVertexShader, vkutil::sync::A::eShaderWrite,
+            vkutil::sync::S::eVertexShader, vkutil::sync::A::eShaderRead);
         batch.flush(context.render_cmd);
     }
 
@@ -389,6 +394,11 @@ static void draw_bind_descriptors(VKContext &context, MemState &mem) {
 
 // highest index of an index buffer (the vertex extent of the draw)
 static uint32_t scan_max_index(const void *indices, SceGxmIndexFormat format, size_t count) {
+#if ECV_LAB_PROF
+    const ecv::oracle::prof::Timer prof_timer(ecv::oracle::prof::C_max_index_ns);
+    ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_scans);
+    ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_bytes, count * (format == SCE_GXM_INDEX_FORMAT_U16 ? 2 : 4));
+#endif
     if (indices == nullptr || count == 0)
         return 0;
     if (format == SCE_GXM_INDEX_FORMAT_U16) {
@@ -399,40 +409,76 @@ static uint32_t scan_max_index(const void *indices, SceGxmIndexFormat format, si
     return *std::max_element(data, data + count);
 }
 
+// What bind_vertex_streams derives from the vertex program alone (its attributes and streams never change): computed on the first draw
+// that uses the program and kept with its renderer data. Without memory mapping a stream with misaligned attributes is repacked to an
+// aligned layout when it is uploaded.
+struct VertexStreamLayout {
+    bool memory_mapping = false;
+    int max_stream_idx = 0; // highest stream index read by the shader + 1
+    std::array<std::vector<VertexAttributeRange>, SCE_GXM_MAX_VERTEX_STREAMS> attribute_ranges;
+    std::array<std::vector<VertexFetchAttribute>, SCE_GXM_MAX_VERTEX_STREAMS> fetch_attributes;
+    // some attribute of the stream is read by the vertex shader / is fetched by the vertex input
+    std::array<bool, SCE_GXM_MAX_VERTEX_STREAMS> pulled{};
+    std::array<bool, SCE_GXM_MAX_VERTEX_STREAMS> fetched{};
+    std::array<RealignedVertexLayout, SCE_GXM_MAX_VERTEX_STREAMS> realigned;
+};
+
+static const VertexStreamLayout &vertex_stream_layout(VertexProgram &vkvert, const SceGxmVertexProgram &vertex_program, bool memory_mapping) {
+    if (vkvert.stream_layout && vkvert.stream_layout->memory_mapping == memory_mapping)
+        return *vkvert.stream_layout;
+
+    auto layout = std::make_shared<VertexStreamLayout>();
+    layout->memory_mapping = memory_mapping;
+    int max_stream_idx = -1;
+    for (const SceGxmVertexAttribute &attribute : vertex_program.attributes) {
+        if (!vkvert.attribute_infos.contains(attribute.regIndex))
+            continue;
+        max_stream_idx = std::max<int>(max_stream_idx, attribute.streamIndex);
+        if (memory_mapping && shader::vertex_attribute_is_pulled(attribute, vertex_program.streams)) {
+            layout->pulled[attribute.streamIndex] = true;
+            continue;
+        }
+        layout->fetched[attribute.streamIndex] = true;
+        const uint32_t component_size = gxm::attribute_format_size(static_cast<SceGxmAttributeFormat>(attribute.format));
+        layout->attribute_ranges[attribute.streamIndex].push_back({ attribute.offset, component_size * attribute.componentCount });
+        layout->fetch_attributes[attribute.streamIndex].push_back({ attribute.offset, component_size * attribute.componentCount, component_size });
+    }
+    layout->max_stream_idx = max_stream_idx + 1;
+    if (!memory_mapping) {
+        for (int i = 0; i < layout->max_stream_idx; i++)
+            layout->realigned[i] = make_realigned_vertex_layout(i < static_cast<int>(vertex_program.streams.size()) ? vertex_program.streams[i].stride : 0, layout->fetch_attributes[i]);
+    }
+    vkvert.stream_layout = std::move(layout);
+    return *vkvert.stream_layout;
+}
+
 // max_index: known for the double buffer (its index buffer trap caches it); the other mapped methods scan the index buffer only when a
-// stream is copied (repacked, or outside mapped memory): the vertex extent is needed for that copy alone
+// stream is copied (outside mapped memory): the vertex extent is needed for that copy alone
+//
+// The attributes Vulkan cannot fetch (stride or offset not a multiple of the component size, shader::vertex_attribute_is_pulled) are
+// read by the vertex shader from the guest memory itself (the vertex pulling, only with memory mapping): this stores where each such
+// stream is and how many bytes of it can be read (the stream info of the vertex render block, uploaded with the draw's uniforms)
 static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t instance_count, uint32_t max_index,
     const void *indices, SceGxmIndexFormat index_format, size_t index_count) {
     GxmRecordState &state = context.record;
     const SceGxmVertexProgram &vertex_program = *state.vertex_program.get(mem);
     VertexProgram *vkvert = vertex_program.renderer_data.get();
+    const bool memory_mapping = context.state.features.enable_memory_mapping;
 
-    int max_stream_idx = -1;
-    std::array<std::vector<VertexAttributeRange>, SCE_GXM_MAX_VERTEX_STREAMS> stream_attribute_ranges;
-    std::array<std::vector<VertexFetchAttribute>, SCE_GXM_MAX_VERTEX_STREAMS> fetch_attributes;
-
-    for (const SceGxmVertexAttribute &attribute : vertex_program.attributes) {
-        if (!vkvert->attribute_infos.contains(attribute.regIndex))
-            continue;
-        max_stream_idx = std::max<int>(max_stream_idx, attribute.streamIndex);
-        stream_attribute_ranges[attribute.streamIndex].push_back({
-            attribute.offset,
-            gxm::attribute_format_size(static_cast<SceGxmAttributeFormat>(attribute.format)) * attribute.componentCount });
-        const uint32_t component_size = gxm::attribute_format_size(static_cast<SceGxmAttributeFormat>(attribute.format));
-        fetch_attributes[attribute.streamIndex].push_back({ attribute.offset, component_size * attribute.componentCount, component_size });
-    }
-    max_stream_idx++;
-    std::array<RealignedVertexLayout, SCE_GXM_MAX_VERTEX_STREAMS> realigned;
-    for (int i = 0; i < max_stream_idx; i++)
-        realigned[i] = make_realigned_vertex_layout(vertex_program.streams[i].stride, fetch_attributes[i]);
+    const VertexStreamLayout &layout = vertex_stream_layout(*vkvert, vertex_program, memory_mapping);
+    const int max_stream_idx = layout.max_stream_idx;
+    const auto &stream_attribute_ranges = layout.attribute_ranges;
+    const auto &fetch_attributes = layout.fetch_attributes;
+    const auto &pulled = layout.pulled;
+    const auto &fetched = layout.fetched;
+    const auto &realigned = layout.realigned;
 
     // With memory mapping the HLE sends the streams without their length (the GPU reads them in place): the extent is derived here when it
     // is needed, i.e. always for the double buffer (its mirror copy) and, with the zero-copy methods, when a stream is copied instead of
-    // read in place: it is repacked, or it does not start in mapped memory (uploaded below)
+    // read in place because it does not start in mapped memory (uploaded below)
     const bool double_buffer = context.state.mapping_method == MappingMethod::DoubleBuffer;
-    bool repack_in_mapping = false;
     bool extent_needed = false;
-    if (context.state.features.enable_memory_mapping && !double_buffer) {
+    if (memory_mapping && !double_buffer) {
         bool copy_all = false;
 #if ECV_ORACLE
         copy_all = ecv::oracle::gpu::dbg(ecv::oracle::gpu::DBG_VB_COPY);
@@ -440,8 +486,7 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
         for (int i = 0; i < max_stream_idx; i++) {
             if (!state.vertex_streams[i].data)
                 continue;
-            repack_in_mapping |= realigned[i].needed || copy_all;
-            extent_needed |= realigned[i].needed || copy_all || !context.state.mapping_span_at(state.vertex_streams[i].data.address());
+            extent_needed |= copy_all || !context.state.mapping_span_at(state.vertex_streams[i].data.address());
         }
     }
     if (double_buffer || extent_needed) {
@@ -459,17 +504,6 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
             const size_t data_passed_length = gxm::is_stream_instancing(index_source) ? ((instance_count - 1) * stream.stride) : (max_index * stream.stride);
             const size_t data_length = attribute.offset + data_passed_length + attribute_size;
             state.vertex_streams[attribute.streamIndex].size = std::max<size_t>(state.vertex_streams[attribute.streamIndex].size, data_length);
-        }
-    }
-    if (repack_in_mapping) {
-        // the repack reads the guest bytes through the host pointer of the stream's mapping: never past that mapping's end
-        for (int i = 0; i < max_stream_idx; i++) {
-            if (!state.vertex_streams[i].data || !realigned[i].needed)
-                continue;
-            const Address address = state.vertex_streams[i].data.address();
-            const auto mapping = context.state.mapped_memories.lower_bound(address);
-            if (mapping != context.state.mapped_memories.end() && address >= mapping->first && address < mapping->first + mapping->second.size)
-                state.vertex_streams[i].size = std::min<size_t>(state.vertex_streams[i].size, mapping->first + mapping->second.size - address);
         }
     }
     if (double_buffer) {
@@ -493,7 +527,7 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
     if (max_stream_idx == 0)
         return true;
 
-    bool mapped = context.state.features.enable_memory_mapping;
+    bool mapped = memory_mapping;
 #if ECV_ORACLE
     if (mapped && ecv::oracle::gpu::dbg(ecv::oracle::gpu::DBG_VB_COPY))
         mapped = false;
@@ -502,12 +536,16 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
     // mapping's end) is uploaded like an unmapped one, instead of binding no buffer (VUID-vkCmdBindVertexBuffers-pBuffers-04001)
     // or reading past the mapping's buffer
     std::array<bool, SCE_GXM_MAX_VERTEX_STREAMS> from_mapping{};
+    // bytes of the mapping from the start of the stream: what the vertex shader may read of a stream that is read in place
+    std::array<uint64_t, SCE_GXM_MAX_VERTEX_STREAMS> mapping_room{};
     for (int i = 0; i < max_stream_idx; i++) {
-        if (!mapped || realigned[i].needed || !state.vertex_streams[i].data)
+        if (!mapped || !state.vertex_streams[i].data)
             continue;
         const uint64_t start = state.vertex_streams[i].data.address();
         const std::optional<GuestSpan> span = context.state.mapping_span_at(start);
         from_mapping[i] = span && start + state.vertex_streams[i].size <= span->end;
+        if (from_mapping[i])
+            mapping_room[i] = span->end - start;
         if (!from_mapping[i] && (state.vertex_streams[i].size == 0 || start + state.vertex_streams[i].size > std::numeric_limits<Address>::max()
                                     || !is_valid_addr_range(mem, static_cast<Address>(start), static_cast<Address>(start + state.vertex_streams[i].size)))) {
             // no extent known (only the double-buffer mapping derives it) or not guest memory: nothing to upload and nothing mapped to read
@@ -519,23 +557,29 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
             LOG_WARN_ONCE("Vertex stream at {} ({} bytes) is not inside one mapping: uploaded", log_hex(static_cast<uint32_t>(start)), state.vertex_streams[i].size);
     }
     std::array<bool, SCE_GXM_MAX_VERTEX_STREAMS> restride_streams{};
+    std::array<size_t, SCE_GXM_MAX_VERTEX_STREAMS> upload_sizes{};
     std::array<size_t, SCE_GXM_MAX_VERTEX_STREAMS> batch_stream_sizes{};
     size_t batch_stream_count = 0;
     for (int i = 0; i < max_stream_idx; i++) {
         if (!state.vertex_streams[i].data || from_mapping[i])
             continue;
 
-        const uint32_t stride = vertex_program.streams[i].stride;
-        restride_streams[i] = !realigned[i].needed && should_restride_vertex_stream(mapped, stride, stream_attribute_ranges[i]); // the pipeline (pipeline_cache.cpp) chose its stride by the mode
-        const size_t upload_size = realigned[i].needed
+        const uint32_t stride = i < static_cast<int>(vertex_program.streams.size()) ? vertex_program.streams[i].stride : 0;
+        // the pipeline (pipeline_cache.cpp) chose its stride by the same rule
+        restride_streams[i] = !realigned[i].needed && fetched[i] && should_restride_vertex_stream(memory_mapping, stride, stream_attribute_ranges[i]);
+        size_t upload_size = realigned[i].needed
             ? realigned_vertex_stream_size(state.vertex_streams[i].size, stride, realigned[i])
             : restride_streams[i]
             ? restrided_vertex_stream_size(state.vertex_streams[i].size, stride)
             : state.vertex_streams[i].size;
+        // the vertex shader reads whole 32-bit words: the last one stays inside the allocation
+        if (pulled[i])
+            upload_size = (upload_size + 3) & ~static_cast<size_t>(3);
+        upload_sizes[i] = upload_size;
         batch_stream_sizes[batch_stream_count++] = upload_size;
     }
 
-    // memory mapping normally uploads no vertex data: create the ring on the first stream that has to be repacked
+    // memory mapping normally uploads no vertex data: create the ring on the first stream that has to be uploaded
     if (batch_stream_count > 0 && !context.vertex_stream_ring_buffer.handle())
         context.vertex_stream_ring_buffer.create();
     if (batch_stream_count > 0 && !vertex_stream_batch_fits(
@@ -548,60 +592,72 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
     }
 
     for (int i = 0; i < max_stream_idx; i++) {
-        if (state.vertex_streams[i].data) {
-            const uint32_t stride = vertex_program.streams[i].stride;
-            if (from_mapping[i]) {
+        if (!state.vertex_streams[i].data) {
+            // nothing to read: the shader gets no bytes (all zero)
+            if (pulled[i]) {
+                context.curr_vert_ublock.set_stream_info(i, 0, 0);
+                if (!fetched[i]) {
+                    context.vertex_stream_buffers[i] = context.state.default_buffer.buffer;
+                    context.vertex_stream_offsets[i] = 0;
+                }
+            }
+            continue;
+        }
+
+        const uint32_t stride = i < static_cast<int>(vertex_program.streams.size()) ? vertex_program.streams[i].stride : 0;
+        if (from_mapping[i]) {
+            if (fetched[i]) {
                 auto [buffer, offset] = context.state.get_matching_mapping(state.vertex_streams[i].data.cast<void>());
 
                 context.vertex_stream_offsets[i] = offset;
                 context.vertex_stream_buffers[i] = buffer;
-            } else if (realigned[i].needed) {
-                // repack to an aligned layout (see vertex_stream.h); unchanged streams reuse the copy already in the ring
-                const uint8_t *source = state.vertex_streams[i].data.get(mem);
-                const uint32_t source_size = static_cast<uint32_t>(state.vertex_streams[i].size);
-                const uint32_t packed_size = static_cast<uint32_t>(realigned_vertex_stream_size(source_size, stride, realigned[i]));
-                struct { uint32_t stride, new_stride; } layout_header{ stride, realigned[i].stride };
-                const uint64_t layout_id = XXH3_64bits(fetch_attributes[i].data(), fetch_attributes[i].size() * sizeof(VertexFetchAttribute))
-                    ^ XXH3_64bits(&layout_header, sizeof(layout_header));
-                const uint32_t guest_address = state.vertex_streams[i].data.address();
-                RealignedStreamCache::Entry &entry = context.realigned_stream_cache.entries[RealignedStreamCache::slot(guest_address, source_size, layout_id)];
-                const uint64_t hash = XXH3_64bits(source, source_size);
-                auto &ring = context.vertex_stream_ring_buffer;
-                if (entry.valid && entry.guest_address == guest_address && entry.size == source_size && entry.layout_id == layout_id && entry.hash == hash
-                    && RealignedStreamCache::ring_intact(entry, packed_size, ring.wrap_count(), ring.cursor_bytes())) {
-                    context.vertex_stream_offsets[i] = entry.ring_offset;
-                } else {
-                    ring.allocate(packed_size);
+            }
+            if (pulled[i]) {
+                context.curr_vert_ublock.set_stream_info(i, context.state.get_matching_device_address(state.vertex_streams[i].data.address()),
+                    static_cast<uint32_t>(std::min<uint64_t>(mapping_room[i], 0x7FFFFFFFu)));
+            }
+            if (!fetched[i]) {
+                // no vertex input reads this stream: a buffer that is valid for the bind
+                context.vertex_stream_buffers[i] = context.state.default_buffer.buffer;
+                context.vertex_stream_offsets[i] = 0;
+            }
+        } else {
+            auto &ring = context.vertex_stream_ring_buffer;
+            const uint8_t *stream = state.vertex_streams[i].data.get(mem);
+            uint32_t stream_size = state.vertex_streams[i].size;
+            if (realigned[i].needed) {
+                // no buffer device addresses: repack to an aligned layout (see vertex_stream.h), straight into the ring
+                const uint32_t packed_size = static_cast<uint32_t>(upload_sizes[i]);
+                ring.allocate(packed_size);
 #if ECV_LAB_PROF
-                    ecv::oracle::prof::count(ecv::oracle::prof::C_vertex_upload_bytes, packed_size);
+                ecv::oracle::prof::count(ecv::oracle::prof::C_vertex_upload_bytes, packed_size);
 #endif
-                    realign_vertex_stream_into(std::span<const uint8_t>(source, source_size), stride, fetch_attributes[i], realigned[i], ring.write_ptr());
-                    ring.flush_written(packed_size);
-                    entry = { true, guest_address, source_size, layout_id, hash, ring.wrap_count(), ring.data_offset };
-                    context.vertex_stream_offsets[i] = ring.data_offset;
-                }
-                context.vertex_stream_buffers[i] = ring.handle();
+                realign_vertex_stream_into(std::span<const uint8_t>(stream, stream_size), stride, fetch_attributes[i], realigned[i], ring.write_ptr());
+                ring.flush_written(packed_size);
             } else {
-                const uint8_t *stream = state.vertex_streams[i].data.get(mem);
-                uint32_t stream_size = state.vertex_streams[i].size;
                 std::vector<uint8_t> repacked;
                 if (restride_streams[i]) {
-                    repacked = restride_vertex_stream(
-                        std::span<const uint8_t>(stream, stream_size), stride);
+                    repacked = restride_vertex_stream(std::span<const uint8_t>(stream, stream_size), stride);
                     stream = repacked.data();
                     stream_size = static_cast<uint32_t>(repacked.size());
                 }
-                context.vertex_stream_ring_buffer.allocate(context.prerender_cmd, stream_size, stream);
+                ring.allocate(static_cast<uint32_t>(upload_sizes[i]));
+                ring.copy(context.prerender_cmd, stream_size, stream);
 #if ECV_LAB_PROF
                 ecv::oracle::prof::count(ecv::oracle::prof::C_vertex_upload_bytes, stream_size);
 #endif
-                context.vertex_stream_offsets[i] = context.vertex_stream_ring_buffer.data_offset;
-                context.vertex_stream_buffers[i] = context.vertex_stream_ring_buffer.handle();
             }
-
-            state.vertex_streams[i].data = nullptr;
-            state.vertex_streams[i].size = 0;
+            context.vertex_stream_offsets[i] = ring.data_offset;
+            context.vertex_stream_buffers[i] = ring.handle();
+            if (pulled[i]) {
+                if (!context.vertex_stream_ring_address)
+                    context.vertex_stream_ring_address = context.state.device.getBufferAddress(vk::BufferDeviceAddressInfo{ .buffer = ring.handle() });
+                context.curr_vert_ublock.set_stream_info(i, context.vertex_stream_ring_address + ring.data_offset, stream_size);
+            }
         }
+
+        state.vertex_streams[i].data = nullptr;
+        state.vertex_streams[i].size = 0;
     }
 
     context.render_cmd.bindVertexBuffers(0, max_stream_idx, context.vertex_stream_buffers, context.vertex_stream_offsets);
@@ -616,6 +672,8 @@ static void activate_visibility(VKContext &context, const bool is_back) {
     const visibility::Face back{ context.back_query_idx, context.back_query_op_increment };
     const visibility::Face &face = visibility::effective_face(front, back, is_back, context.record.two_sided == SCE_GXM_TWO_SIDED_ENABLED);
     const bool wanted = buffer != nullptr && face.enabled();
+    if (wanted)
+        context.visibility_activations_seen++;
 
     if (context.is_in_query && (!wanted || !(context.running_query_face == face))) {
         context.render_cmd.endQuery(buffer->query_pool, context.running_query_slot);
@@ -716,8 +774,37 @@ static void prepare_mask(VKContext &context) {
     context.mask_initialised = true;
 }
 
+// A draw with an active visibility test that is dropped (its pipeline is still compiling, invalid state, ...) would leave its entry at
+// "nothing passed": the game takes that for "occluded" and stops drawing the object. The occlusion result of a draw that never ran is
+// unknown, and unknown must read "visible" (the test is only an optimisation). Used by draw(): the guard sees whether the draw got as far as
+// activating its queries.
+namespace {
+struct AssumeVisibleIfSkipped {
+    VKContext &context;
+    const uint64_t seen;
+    const size_t count;
+    ~AssumeVisibleIfSkipped() {
+        VisibilityBuffer *buffer = context.current_visibility_buffer;
+        if (!buffer || count == 0 || context.visibility_activations_seen != seen)
+            return;
+        bool noted = false;
+        if (context.current_query_idx >= 0) {
+            buffer->scene.assume_visible(static_cast<uint32_t>(context.current_query_idx), context.is_query_op_increment, buffer->size);
+            noted = true;
+        }
+        if (context.record.two_sided == SCE_GXM_TWO_SIDED_ENABLED && context.back_query_idx >= 0) {
+            buffer->scene.assume_visible(static_cast<uint32_t>(context.back_query_idx), context.back_query_op_increment, buffer->size);
+            noted = true;
+        }
+        if (noted && context.visibility_max_used_idx < 0)
+            context.visibility_max_used_idx = 0;
+    }
+};
+} // namespace
+
 void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
     Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config) {
+    const AssumeVisibleIfSkipped assume_visible_if_skipped{ context, context.visibility_activations_seen, count };
 #if ECV_ORACLE
     ecv::oracle::gpu::dbg_stall_once(ecv::oracle::gpu::DBG_STALL_DRAW, "draw start");
 #endif
@@ -750,6 +837,9 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 #endif
         return;
     }
+#if ECV_ORACLE
+    ecv::oracle::rw::on_draw(static_cast<uint32_t>(vert_program->key_hash), static_cast<uint32_t>(count), instance_count);
+#endif
 
     // without the mask bit (a device without fragment stores) a mask-update program would just paint writing_mask over the whole target
     if (!context.state.features.use_mask_bit && frag_program->is_maskupdate) {
@@ -1076,6 +1166,94 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 
     const bool use_memory_mapping = context.state.features.enable_memory_mapping;
 
+    // the vertex streams first: the vertex render info below holds the addresses of the streams the vertex shader pulls
+    // Upload index data.
+    vk::IndexType index_type = (format == SCE_GXM_INDEX_FORMAT_U16) ? vk::IndexType::eUint16 : vk::IndexType::eUint32;
+    const size_t index_size = (format == SCE_GXM_INDEX_FORMAT_U16) ? 2 : 4;
+
+    uint32_t max_index = 0;
+    // the indices are read from their mapping only when it holds all of them; else they are uploaded (as without mapping)
+    const std::optional<GuestSpan> index_span = use_memory_mapping ? context.state.mapping_span_at(indices.address()) : std::nullopt;
+    const bool indices_mapped = index_span && static_cast<uint64_t>(indices.address()) + static_cast<uint64_t>(count) * index_size <= index_span->end;
+    if (use_memory_mapping && !indices_mapped) {
+        const uint64_t index_end = static_cast<uint64_t>(indices.address()) + static_cast<uint64_t>(count) * index_size;
+        if (index_end > std::numeric_limits<Address>::max() || !is_valid_addr_range(mem, indices.address(), static_cast<Address>(index_end))) {
+            LOG_WARN_ONCE("Skipping draw: index buffer at {} ({} indices) is neither in mapped nor in valid guest memory", log_hex(indices.address()), count);
+            context.draw_store_blocks.clear();
+            context.vertex_uniform_storage_allocated = false;
+            context.fragment_uniform_storage_allocated = false;
+            return;
+        }
+        LOG_WARN_ONCE("Index buffer at {} ({} indices) is not inside one mapping: uploaded", log_hex(indices.address()), count);
+#if ECV_LAB_PROF
+        const ecv::oracle::prof::Timer prof_timer(ecv::oracle::prof::C_max_index_ns);
+        ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_scans);
+        ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_bytes, count * index_size);
+#endif
+        // the mapped path derives the vertex stream extents from the highest index
+        if (format == SCE_GXM_INDEX_FORMAT_U16) {
+            const uint16_t *data = indices.cast<uint16_t>().get(mem);
+            max_index = count ? *std::max_element(&data[0], &data[count]) : 0;
+        } else {
+            const uint32_t *data = indices.cast<uint32_t>().get(mem);
+            max_index = count ? *std::max_element(&data[0], &data[count]) : 0;
+        }
+    }
+    if (indices_mapped) {
+        auto [buffer, offset] = context.state.get_matching_mapping(indices);
+        if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
+            TrappedBuffer *trapped_buffer = context.state.buffer_trapping.access_buffer(indices.address(), count * index_size, mem);
+            if (trapped_buffer->extra == ~0) {
+#if ECV_LAB_PROF
+                const ecv::oracle::prof::Timer prof_timer(ecv::oracle::prof::C_max_index_ns);
+                ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_scans);
+                ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_bytes, count * index_size);
+#endif
+                // store the max element in extra
+                if (format == SCE_GXM_INDEX_FORMAT_U16) {
+                    uint16_t *data = indices.cast<uint16_t>().get(mem);
+                    trapped_buffer->extra = *std::max_element(&data[0], &data[count]);
+                } else {
+                    uint32_t *data = indices.cast<uint32_t>().get(mem);
+                    trapped_buffer->extra = *std::max_element(&data[0], &data[count]);
+                }
+            }
+            max_index = trapped_buffer->extra;
+#if ECV_ORACLE
+            if (ecv::oracle::gpu::dbg(ecv::oracle::gpu::DBG_UB_CHECK) && trapped_buffer->mapped_location && trapped_buffer->size)
+                ecv::oracle::gpu::mirror_check("ib", indices.address(), std::min<uint32_t>(trapped_buffer->size, count * index_size),
+                    trapped_buffer->mapped_location, indices.cast<const uint8_t>().get(mem));
+            if (ecv::oracle::gpu::dbg(ecv::oracle::gpu::DBG_MIRROR_VERIFY) && trapped_buffer->size)
+                ecv::oracle::gpu::mirror_note("ib", indices.address(), std::min<uint32_t>(trapped_buffer->size, count * index_size), trapped_buffer->mapped_location);
+#endif
+        }
+#if ECV_ORACLE
+        if (ecv::oracle::gpu::dbg(ecv::oracle::gpu::DBG_IB_COPY)) {
+            context.index_stream_ring_buffer.allocate(context.prerender_cmd, index_size * count, indices_ptr);
+            context.render_cmd.bindIndexBuffer(context.index_stream_ring_buffer.handle(), context.index_stream_ring_buffer.data_offset, index_type);
+        } else
+#endif
+        context.render_cmd.bindIndexBuffer(buffer, offset, index_type);
+    } else {
+        const size_t index_buffer_size = index_size * count;
+#if ECV_LAB_PROF
+        prof::count(prof::C_index_upload_bytes, index_buffer_size);
+#endif
+        context.index_stream_ring_buffer.allocate(context.prerender_cmd, index_buffer_size, indices_ptr);
+        context.render_cmd.bindIndexBuffer(context.index_stream_ring_buffer.handle(), context.index_stream_ring_buffer.data_offset, index_type);
+    }
+
+    // bind the vertex streams
+    if (!bind_vertex_streams(context, mem, instance_count, max_index, indices_ptr, format, count)) {
+#if ECV_LAB_PROF
+        prof_draw(prof::SK_RING_FULL);
+#endif
+        context.draw_store_blocks.clear();
+        context.vertex_uniform_storage_allocated = false;
+        context.fragment_uniform_storage_allocated = false;
+        return;
+    }
+
     // update uniforms if needed
     // first update the buffer and texture count
     auto &vert_render_data = context.record.vertex_program.get(mem)->renderer_data;
@@ -1146,83 +1324,6 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 
     // create, update and bind descriptors (uniforms and textures)
     draw_bind_descriptors(context, mem);
-
-    // Upload index data.
-    vk::IndexType index_type = (format == SCE_GXM_INDEX_FORMAT_U16) ? vk::IndexType::eUint16 : vk::IndexType::eUint32;
-    const size_t index_size = (format == SCE_GXM_INDEX_FORMAT_U16) ? 2 : 4;
-
-    uint32_t max_index = 0;
-    // the indices are read from their mapping only when it holds all of them; else they are uploaded (as without mapping)
-    const std::optional<GuestSpan> index_span = use_memory_mapping ? context.state.mapping_span_at(indices.address()) : std::nullopt;
-    const bool indices_mapped = index_span && static_cast<uint64_t>(indices.address()) + static_cast<uint64_t>(count) * index_size <= index_span->end;
-    if (use_memory_mapping && !indices_mapped) {
-        const uint64_t index_end = static_cast<uint64_t>(indices.address()) + static_cast<uint64_t>(count) * index_size;
-        if (index_end > std::numeric_limits<Address>::max() || !is_valid_addr_range(mem, indices.address(), static_cast<Address>(index_end))) {
-            LOG_WARN_ONCE("Skipping draw: index buffer at {} ({} indices) is neither in mapped nor in valid guest memory", log_hex(indices.address()), count);
-            context.draw_store_blocks.clear();
-            context.vertex_uniform_storage_allocated = false;
-            context.fragment_uniform_storage_allocated = false;
-            return;
-        }
-        LOG_WARN_ONCE("Index buffer at {} ({} indices) is not inside one mapping: uploaded", log_hex(indices.address()), count);
-        // the mapped path derives the vertex stream extents from the highest index
-        if (format == SCE_GXM_INDEX_FORMAT_U16) {
-            const uint16_t *data = indices.cast<uint16_t>().get(mem);
-            max_index = count ? *std::max_element(&data[0], &data[count]) : 0;
-        } else {
-            const uint32_t *data = indices.cast<uint32_t>().get(mem);
-            max_index = count ? *std::max_element(&data[0], &data[count]) : 0;
-        }
-    }
-    if (indices_mapped) {
-        auto [buffer, offset] = context.state.get_matching_mapping(indices);
-        if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
-            TrappedBuffer *trapped_buffer = context.state.buffer_trapping.access_buffer(indices.address(), count * index_size, mem);
-            if (trapped_buffer->extra == ~0) {
-                // store the max element in extra
-                if (format == SCE_GXM_INDEX_FORMAT_U16) {
-                    uint16_t *data = indices.cast<uint16_t>().get(mem);
-                    trapped_buffer->extra = *std::max_element(&data[0], &data[count]);
-                } else {
-                    uint32_t *data = indices.cast<uint32_t>().get(mem);
-                    trapped_buffer->extra = *std::max_element(&data[0], &data[count]);
-                }
-            }
-            max_index = trapped_buffer->extra;
-#if ECV_ORACLE
-            if (ecv::oracle::gpu::dbg(ecv::oracle::gpu::DBG_UB_CHECK) && trapped_buffer->mapped_location && trapped_buffer->size)
-                ecv::oracle::gpu::mirror_check("ib", indices.address(), std::min<uint32_t>(trapped_buffer->size, count * index_size),
-                    trapped_buffer->mapped_location, indices.cast<const uint8_t>().get(mem));
-            if (ecv::oracle::gpu::dbg(ecv::oracle::gpu::DBG_MIRROR_VERIFY) && trapped_buffer->size)
-                ecv::oracle::gpu::mirror_note("ib", indices.address(), std::min<uint32_t>(trapped_buffer->size, count * index_size), trapped_buffer->mapped_location);
-#endif
-        }
-#if ECV_ORACLE
-        if (ecv::oracle::gpu::dbg(ecv::oracle::gpu::DBG_IB_COPY)) {
-            context.index_stream_ring_buffer.allocate(context.prerender_cmd, index_size * count, indices_ptr);
-            context.render_cmd.bindIndexBuffer(context.index_stream_ring_buffer.handle(), context.index_stream_ring_buffer.data_offset, index_type);
-        } else
-#endif
-        context.render_cmd.bindIndexBuffer(buffer, offset, index_type);
-    } else {
-        const size_t index_buffer_size = index_size * count;
-#if ECV_LAB_PROF
-        prof::count(prof::C_index_upload_bytes, index_buffer_size);
-#endif
-        context.index_stream_ring_buffer.allocate(context.prerender_cmd, index_buffer_size, indices_ptr);
-        context.render_cmd.bindIndexBuffer(context.index_stream_ring_buffer.handle(), context.index_stream_ring_buffer.data_offset, index_type);
-    }
-
-    // bind the vertex streams
-    if (!bind_vertex_streams(context, mem, instance_count, max_index, indices_ptr, format, count)) {
-#if ECV_LAB_PROF
-        prof_draw(prof::SK_RING_FULL);
-#endif
-        context.draw_store_blocks.clear();
-        context.vertex_uniform_storage_allocated = false;
-        context.fragment_uniform_storage_allocated = false;
-        return;
-    }
 
     const auto set_cull = [&](dsmodel::PassVariant variant) {
         if (!context.state.use_extended_dynamic_state)

@@ -38,7 +38,6 @@ struct MemState;
 enum SceGxmTextureBaseFormat : uint32_t;
 
 namespace renderer {
-enum class Backend : uint32_t;
 static constexpr size_t TextureCacheSize = 1024;
 
 typedef std::array<uint32_t, 4> TextureGxmDataRepr;
@@ -127,7 +126,6 @@ protected:
     bool export_textures = false;
 
 public:
-    Backend backend;
     // set by upload_texture while it uploads a row range: the image content must be kept, and
     // upload_texture_impl writes the rows starting at upload_row_offset instead of row 0
     bool partial_upload = false;
@@ -189,6 +187,21 @@ public:
     // YUV textures: try to convert the first mip on the GPU. Returns true when the whole texture was handled,
     // false to use the CPU conversion. src is the start of the luma plane / packed macro pixels.
     virtual bool upload_yuv_gpu(const SceGxmTexture &texture, SceGxmTextureBaseFormat base_format, const uint8_t *src, uint32_t width, uint32_t height, uint32_t stride_pixels, uint32_t layout_width, uint32_t layout_height) { return false; }
+
+    // PVRTC textures: decode one level on the GPU and record its copy into the image. src holds the level in the GXM
+    // layout (stored_bytes of it exist). Returns false when the backend has no GPU decoder (the caller decodes on the CPU).
+    virtual bool upload_pvrtc_gpu(SceGxmTextureBaseFormat base_format, const uint8_t *src, uint32_t stored_bytes, uint32_t width, uint32_t memory_height,
+        uint32_t image_width, uint32_t upload_height, uint32_t mip_index, int face) { return false; }
+
+    // BC1..BC7 textures: gather the Z-order blocks of one level (swizzled) and/or decode them into RGBA8 / R8 / RG8 (decode, devices that cannot
+    // sample BCn) on the GPU and record the copy into the image. Returns false when it could not be done.
+    virtual bool upload_bc_gpu(SceGxmTextureBaseFormat base_format, const uint8_t *src, uint32_t stored_bytes, uint32_t width, uint32_t memory_height,
+        uint32_t image_width, uint32_t upload_height, uint32_t mip_index, int face, bool swizzled, bool decode) { return false; }
+
+    // Swizzled / tiled levels and per texel conversions (palette, RGB8, A1R5G5B5) on the GPU, see TexDecoder::decode_gather. Returns false when it
+    // could not be done.
+    virtual bool upload_gather_gpu(const uint8_t *src, uint32_t stored_bytes, const uint32_t *palette, uint32_t palette_bytes, uint32_t width, uint32_t memory_height,
+        uint32_t image_width, uint32_t upload_height, uint32_t mip_index, int face, uint32_t layout, uint32_t op, uint32_t texel_bytes) { return false; }
 
     virtual void configure_sampler(size_t index, const SceGxmTexture &texture, bool no_linear) {}
 

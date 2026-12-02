@@ -1,4 +1,4 @@
-#include <android_state.h>
+#include <session/session.h>
 #include <config/version.h>
 #include <display/state.h>
 #include <emucorev/savestate/operation_mutex.h>
@@ -26,8 +26,8 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_sbro_emucorev_core_PerformanceStatsBridge_nativeSnapshot(JNIEnv *env, jobject) {
     // Same lifetime boundary as shutdown/Save/Load; no kernel or renderer gate is acquired.
     std::lock_guard lock(emucorev::savestate::save_state_operation_mutex());
-    auto *controller = get_app_session_controller();
-    auto *emuenv = get_emuenv();
+    auto *controller = ecv::session().controller();
+    auto *emuenv = ecv::session().emuenv();
     if (!controller || !controller->is_running() || !emuenv || !emuenv->renderer)
         return env->NewStringUTF("{}");
     auto &state = *emuenv->renderer;
@@ -36,7 +36,6 @@ Java_com_sbro_emucorev_core_PerformanceStatsBridge_nativeSnapshot(JNIEnv *env, j
     const auto packed = telemetry.frame_metrics.load(std::memory_order_acquire);
     std::ostringstream out;
     out << "{\"gpu\":" << quote(state.get_gpu_name())
-        << ",\"backend\":" << quote(state.current_backend == renderer::Backend::Vulkan ? "Vulkan" : "OpenGL")
         << ",\"core\":" << quote(core_version)
         << ",\"paused\":" << (controller->is_paused() ? "true" : "false");
     if (updated > 0 && renderer::PerformanceStatsTelemetry::now_ms() - updated < 3000 && !controller->is_paused())

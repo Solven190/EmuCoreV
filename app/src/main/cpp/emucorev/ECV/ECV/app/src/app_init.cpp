@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <app/functions.h>
+#include <util/android_jni.h>
 
 #include <exception>
 
@@ -64,21 +65,15 @@
 #include <util/log.h>
 #include <util/string_utils.h>
 
-#if USE_DISCORD
-#include <app/discord.h>
-#endif
-
 #include <gdbstub/functions.h>
 
 #if ECV_ORACLE
 #include <ecv_lab_input.h> // oracle: lab input also drives the host overlays (common dialogs), debug builds only
 #endif
 
-#include <SDL3/SDL_filesystem.h>
-#include <SDL3/SDL_gamepad.h>
+#include <hostio/hostio.h>
 
 #ifdef __ANDROID__
-#include <SDL3/SDL_system.h>
 #include <jni.h>
 #endif
 
@@ -93,8 +88,8 @@ namespace app {
 
 #ifdef __ANDROID__
 static void notify_android_trophy_unlocked() {
-    auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
-    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    auto *env = static_cast<JNIEnv *>(ecv::android_jni::env());
+    auto activity = static_cast<jobject>(ecv::android_jni::context());
     if (!env || !activity)
         return;
 
@@ -112,10 +107,11 @@ static void notify_android_trophy_unlocked() {
 }
 #endif
 
-static float sdl_axis_to_float(int16_t axis, float mult) {
+// The stick gain (Settings > Controls) is applied once, by the host pad layer, before the axis reaches hostio.
+static float pad_axis_to_float(int16_t axis) {
     const float unsigned_axis = static_cast<float>(axis - INT16_MIN);
     const float f = unsigned_axis / static_cast<float>(UINT16_MAX);
-    return std::clamp(((f * 2.0f) - 1.0f) * mult, -1.0f, 1.0f);
+    return std::clamp(((f * 2.0f) - 1.0f), -1.0f, 1.0f);
 }
 
 static overlay::button_states poll_overlay_input(EmuEnvState &emuenv) {
@@ -135,26 +131,25 @@ static overlay::button_states poll_overlay_input(EmuEnvState &emuenv) {
     emucorev::input_state::apply_all_pad_states(buttons, axes);
 
     for (const auto &[_, controller] : emuenv.ctrl.controllers) {
-        SDL_Gamepad *gp = controller.controller.get();
+        const hostio::Gamepad &gp = *controller.controller;
         for (const auto &binding : get_controller_bindings_ext(emuenv)) {
-            if (SDL_GetGamepadButton(gp, binding.controller))
+            if (gp.button(binding.controller))
                 buttons |= binding.button;
         }
 
         const auto &axis_binds = emuenv.cfg.controller_axis_binds;
         if (axis_binds.size() > 5) {
-            if (SDL_GetGamepadAxis(gp, static_cast<SDL_GamepadAxis>(axis_binds[4])) > 0x3FFF)
+            if (gp.axis(axis_binds[4]) > 0x3FFF)
                 buttons |= SCE_CTRL_L2;
-            if (SDL_GetGamepadAxis(gp, static_cast<SDL_GamepadAxis>(axis_binds[5])) > 0x3FFF)
+            if (gp.axis(axis_binds[5]) > 0x3FFF)
                 buttons |= SCE_CTRL_R2;
         }
 
         if (axis_binds.size() > 3) {
-            const float mult = emuenv.cfg.controller_analog_multiplier;
-            axes[0] += sdl_axis_to_float(SDL_GetGamepadAxis(gp, static_cast<SDL_GamepadAxis>(axis_binds[0])), mult);
-            axes[1] += sdl_axis_to_float(SDL_GetGamepadAxis(gp, static_cast<SDL_GamepadAxis>(axis_binds[1])), mult);
-            axes[2] += sdl_axis_to_float(SDL_GetGamepadAxis(gp, static_cast<SDL_GamepadAxis>(axis_binds[2])), mult);
-            axes[3] += sdl_axis_to_float(SDL_GetGamepadAxis(gp, static_cast<SDL_GamepadAxis>(axis_binds[3])), mult);
+            axes[0] += pad_axis_to_float(gp.axis(axis_binds[0]));
+            axes[1] += pad_axis_to_float(gp.axis(axis_binds[1]));
+            axes[2] += pad_axis_to_float(gp.axis(axis_binds[2]));
+            axes[3] += pad_axis_to_float(gp.axis(axis_binds[3]));
         }
     }
 
@@ -206,16 +201,6 @@ static overlay::button_states poll_overlay_input(EmuEnvState &emuenv) {
     return states;
 }
 
-static void set_backend_renderer(EmuEnvState &emuenv, const std::string &backend_renderer) {
-#ifndef __APPLE__
-    emuenv.backend_renderer = (string_utils::toupper(backend_renderer) == "OPENGL")
-        ? renderer::Backend::OpenGL
-        : renderer::Backend::Vulkan;
-#else
-    emuenv.backend_renderer = renderer::Backend::Vulkan;
-#endif
-}
-
 static bool applies_to_active_profile(const EmuEnvState &emuenv, const std::string &scope_app_path) {
     if (!scope_app_path.empty())
         return scope_app_path == emuenv.io.app_path;
@@ -242,9 +227,6 @@ static Config::CurrentConfig get_runtime_current_config_after_save(
         case config::RestartRequiredSetting::CpuOpt:
             runtime_current.cpu_opt = previous_current.cpu_opt;
             break;
-        case config::RestartRequiredSetting::BackendRenderer:
-            runtime_current.backend_renderer = previous_current.backend_renderer;
-            break;
         case config::RestartRequiredSetting::GraphicsDevice:
             runtime_current.gpu_idx = previous_current.gpu_idx;
             break;
@@ -255,9 +237,6 @@ static Config::CurrentConfig get_runtime_current_config_after_save(
 #endif
         case config::RestartRequiredSetting::ResolutionMultiplier:
             runtime_current.resolution_multiplier = previous_current.resolution_multiplier;
-            break;
-        case config::RestartRequiredSetting::AudioBackend:
-            runtime_current.audio_backend = previous_current.audio_backend;
             break;
         case config::RestartRequiredSetting::ValidationLayer:
             runtime_current.validation_layer = previous_current.validation_layer;
@@ -270,186 +249,8 @@ static Config::CurrentConfig get_runtime_current_config_after_save(
 
 void set_current_config(EmuEnvState &emuenv, const std::string &app_path) {
     config::set_current_config(emuenv.cfg, emuenv.config_path, app_path);
-    set_backend_renderer(emuenv, emuenv.cfg.current_config.backend_renderer);
     emuenv.audio.set_global_volume(emuenv.cfg.current_config.audio_volume / 100.f);
     lang::set_locale(emuenv.cfg.current_config.sys_lang);
-}
-
-// Initializes paths to their respective defaults, to be changed later by settings or CLI
-// Returns true if in portable mode, false otherwise
-bool init_paths(Root &root_paths) {
-    bool portable = false;
-#ifdef __ANDROID__
-    fs::path internal_storage_path = fs::path(SDL_GetAndroidExternalStoragePath()) / "";
-    fs::path vita_storage_path = internal_storage_path / "vita/";
-
-    // On Android, static assets are bundled inside the APK and accessed via SDL_IOFromFile.
-    root_paths.set_static_assets_path({});
-
-    root_paths.set_vita_fs_path(vita_storage_path);
-    root_paths.set_log_path(internal_storage_path);
-    root_paths.set_config_path(internal_storage_path);
-    root_paths.set_shared_path(internal_storage_path);
-    root_paths.set_cache_path(internal_storage_path / "cache" / "");
-    root_paths.set_patch_path(internal_storage_path / "patch" / "");
-    root_paths.set_cheat_path(internal_storage_path / "cheats" / "");
-#else
-    auto sdl_exe_path = SDL_GetBasePath();
-    auto exe_path = fs_utils::utf8_to_path(sdl_exe_path);
-
-    root_paths.set_static_assets_path(exe_path);
-
-#ifdef _WIN32
-    auto portable_path = exe_path / "portable" / "";
-#elif defined(__APPLE__)
-    // On Apple platforms, exe_path is "Contents/Resources/" inside the app bundle.
-    // An extra parent_path is apparently needed because of the trailing slash.
-    auto portable_path = exe_path.parent_path().parent_path().parent_path().parent_path() / "portable" / "";
-#elif defined(__linux__)
-    fs::path portable_path = "";
-    auto APPIMAGE = getenv("APPIMAGE"); // Used in AppImage
-    if (APPIMAGE) {
-        fs::path appimage_path = fs::path(APPIMAGE).remove_filename() / "";
-        portable_path = appimage_path / "portable" / "";
-    } else {
-        portable_path = exe_path / "portable" / "";
-    }
-#endif
-
-    if (fs::is_directory(portable_path)) {
-        portable = true;
-        // If a portable directory exists, use it for everything else.
-        // Note that vita_fs_path should not be the same as the other paths.
-        root_paths.set_vita_fs_path(portable_path / "fs" / "");
-        root_paths.set_log_path(portable_path);
-        root_paths.set_config_path(portable_path);
-        root_paths.set_shared_path(portable_path);
-        root_paths.set_cache_path(portable_path / "cache" / "");
-        root_paths.set_patch_path(portable_path / "patch" / "");
-        root_paths.set_cheat_path(portable_path / "cheats" / "");
-    } else {
-        // SDL_GetPrefPath is deferred as it creates the directory.
-        // When using a portable directory, it is not needed.
-        auto sdl_vita_fs_path = SDL_GetPrefPath(org_name, app_name);
-        auto vita_fs_path = fs_utils::utf8_to_path(sdl_vita_fs_path);
-        SDL_free(sdl_vita_fs_path);
-
-#if defined(__APPLE__)
-        // Store other data in the user-wide path. Otherwise we may end up dumping
-        // files into the "/Applications/" install directory or the app bundle.
-        // This will typically be "~/Library/Application Support/Vita3K/Vita3K/".
-        // Check for config.yml first, though, to maintain backwards compatibility,
-        // even though storing user data inside the app bundle is not a good idea.
-        auto existing_config = exe_path / "config.yml";
-        if (!fs::exists(existing_config)) {
-            exe_path = vita_fs_path;
-        }
-
-        // vita_fs_path should not be the same as the other paths.
-        // For backwards compatibility, though, check if ux0 exists first.
-        auto existing_ux0 = vita_fs_path / "ux0";
-        if (!fs::is_directory(existing_ux0)) {
-            vita_fs_path = vita_fs_path / "fs" / "";
-        }
-#endif
-
-        root_paths.set_vita_fs_path(vita_fs_path);
-        root_paths.set_log_path(exe_path);
-        root_paths.set_config_path(exe_path);
-        root_paths.set_shared_path(exe_path);
-        root_paths.set_cache_path(exe_path / "cache" / "");
-        root_paths.set_patch_path(exe_path / "patch" / "");
-        root_paths.set_cheat_path(exe_path / "cheats" / "");
-
-#if defined(__linux__)
-        // XDG Data Dirs.
-        char home_path[PATH_MAX] = {};
-        auto env_home = getenv("HOME");
-        if (env_home != NULL)
-            strncpy(home_path, env_home, PATH_MAX - 1);
-        else {
-            struct passwd *pw = getpwuid(getuid());
-            if (pw) {
-                strncpy(home_path, pw->pw_dir, PATH_MAX - 1);
-            } else {
-                LOG_CRITICAL("Failed to get home directory path");
-            }
-        }
-
-        auto XDG_DATA_HOME = getenv("XDG_DATA_HOME");
-        auto XDG_CACHE_HOME = getenv("XDG_CACHE_HOME");
-        auto XDG_CONFIG_HOME = getenv("XDG_CONFIG_HOME");
-        auto APPDIR = getenv("APPDIR"); // Used by AppImage
-
-        // Config and game-specific configs
-        if (XDG_CONFIG_HOME != NULL)
-            root_paths.set_config_path(fs::path(XDG_CONFIG_HOME) / app_name / "");
-        else if (home_path[0] != '\0')
-            root_paths.set_config_path(fs::path(home_path) / ".config" / app_name / "");
-
-        // Logs, cache and dumps
-        if (XDG_CACHE_HOME != NULL) {
-            root_paths.set_cache_path(fs::path(XDG_CACHE_HOME) / app_name / "");
-            root_paths.set_log_path(fs::path(XDG_CACHE_HOME) / app_name / "");
-        } else if (home_path[0] != '\0') {
-            root_paths.set_cache_path(fs::path(home_path) / ".cache" / app_name / "");
-            root_paths.set_log_path(fs::path(home_path) / ".cache" / app_name / "");
-        }
-
-        const constexpr char *static_asset_paths[] = {
-            "/usr/local/share/Vita3K",
-            "/usr/share/Vita3K",
-        };
-
-        // Check both normal case and all lowercase paths
-        for (const auto &path : static_asset_paths) {
-            if (fs::exists(path)) {
-                root_paths.set_static_assets_path(path);
-                break;
-            }
-            if (fs::exists(string_utils::tolower(path))) {
-                root_paths.set_static_assets_path(string_utils::tolower(path));
-                break;
-            }
-        }
-
-        // Only really used in standalone (rare) or development
-        if (fs::exists(exe_path / "shaders-builtin"))
-            root_paths.set_static_assets_path(exe_path);
-
-        // AppImage root
-        if (APPDIR != NULL && fs::exists(fs::path(APPDIR) / "usr/share/Vita3K"))
-            root_paths.set_static_assets_path(fs::path(APPDIR) / "usr/share/Vita3K");
-
-        // shared path
-        if (XDG_DATA_HOME != NULL)
-            root_paths.set_shared_path(fs::path(XDG_DATA_HOME) / app_name / "");
-        else if (home_path[0] != '\0')
-            root_paths.set_shared_path(fs::path(home_path) / ".local/share" / app_name / "");
-
-        // These default to being in shared path
-        root_paths.set_vita_fs_path(root_paths.get_shared_path() / app_name / "");
-        root_paths.set_patch_path(root_paths.get_shared_path() / "patch" / "");
-        root_paths.set_cheat_path(root_paths.get_shared_path() / "cheats" / "");
-#endif
-    }
-#endif
-
-    // Create paths for safety
-    fs::create_directories(root_paths.get_config_path());
-    fs::create_directories(root_paths.get_cache_path());
-    fs::create_directories(root_paths.get_log_path() / "shaderlog");
-    fs::create_directories(root_paths.get_log_path() / "texturelog");
-    fs::create_directories(root_paths.get_patch_path());
-    fs::create_directories(root_paths.get_cheat_path());
-
-    const auto gui_configs_source_path = root_paths.get_static_assets_path() / "data" / "gui-configs";
-    if (fs::is_directory(gui_configs_source_path)) {
-        const auto gui_configs_destination_path = root_paths.get_config_path() / "gui-configs";
-        if (!fs_utils::copy_directory_contents(gui_configs_source_path, gui_configs_destination_path, fs::copy_options::overwrite_existing))
-            LOG_WARN("Failed to copy GUI configs from {} to {}", gui_configs_source_path, gui_configs_destination_path);
-    }
-    return portable;
 }
 
 bool init(EmuEnvState &state, Config &cfg, const Root &root_paths) {
@@ -483,7 +284,7 @@ bool init(EmuEnvState &state, Config &cfg, const Root &root_paths) {
     if (state.cheat_path.empty())
         state.cheat_path = root_paths.get_shared_path() / "cheats" / "";
 
-    // If configuration does not provide a VitaFS path, use SDL's default
+    // If configuration does not provide a VitaFS path, use the default
     if (state.cfg.vita_fs_path == root_paths.get_vita_fs_path() || state.cfg.vita_fs_path.empty()) {
         state.vita_fs_path = root_paths.get_vita_fs_path();
     } else {
@@ -510,12 +311,6 @@ bool init(EmuEnvState &state, Config &cfg, const Root &root_paths) {
         LOG_ERROR("Failed to initialize file system for the emulator!");
         return false;
     }
-
-#if USE_DISCORD
-    if (state.cfg.discord_rich_presence && discordrpc::init()) {
-        discordrpc::update_presence();
-    }
-#endif
 
     state.motion.init();
 
@@ -611,11 +406,6 @@ void reset_app_state(EmuEnvState &state) {
     cheat::unload(state.cheat);
     set_current_config(state, "");
 
-#if USE_DISCORD
-    if (state.cfg.discord_rich_presence)
-        discordrpc::update_presence();
-#endif
-
     // re-init
     init_libraries(state);
 
@@ -650,7 +440,7 @@ bool late_init(EmuEnvState &state) {
         return false;
     }
 
-    if (!state.audio.init(state.cfg.current_config.audio_backend)) {
+    if (!state.audio.init()) {
         LOG_WARN("Failed to initialize audio! Audio will not work.");
     }
     register_audio_wait_handlers(state.kernel, state.audio, state.mem);

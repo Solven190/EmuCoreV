@@ -20,6 +20,7 @@
 
 #include "gxm/functions.h"
 #include "util/align.h"
+#include "util/android_jni.h"
 #include "util/float_to_half.h"
 #include "util/log.h"
 
@@ -31,7 +32,6 @@
 
 #ifdef __ANDROID__
 // for message popup
-#include <SDL3/SDL_system.h>
 #endif
 
 static constexpr bool log_texture_import = false;
@@ -513,7 +513,7 @@ bool TextureCache::import_configure_texture() {
             LOG_ERROR_ONCE("BCn textures are not supported by this device");
 #ifdef __ANDROID__
             // this issue is most likely to happen on android
-            SDL_ShowAndroidToast("BCn textures are not supported by this device!", 1, -1, 0, 0);
+            ecv::android_jni::show_toast("BCn textures are not supported by this device!");
 #endif
             return false;
         }

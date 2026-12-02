@@ -36,6 +36,7 @@
 #include <gxm/types.h>
 #include <renderer/shaders.h>
 #include <renderer/shader_variant.h>
+#include <shader/vertex_pull.h>
 #include <shader/spirv_recompiler.h>
 
 #include <util/fs.h>
@@ -50,7 +51,7 @@
 #include <type_traits>
 #include <unordered_map>
 
-#include <SDL3/SDL_cpuinfo.h>
+#include <thread>
 
 #if defined(__ANDROID__) || defined(__linux__)
 #include <cerrno>
@@ -338,7 +339,7 @@ void PipelineCache::init(bool support_rasterized_order_access) {
     }
 #endif
 
-    const int nb_logical_threads = SDL_GetNumLogicalCPUCores();
+    const int nb_logical_threads = static_cast<int>(std::thread::hardware_concurrency());
     // took this from RPCS3 (slightly modified)
     if (nb_logical_threads > 12)
         nb_worker_threads = 6;
@@ -589,6 +590,8 @@ void PipelineCache::cleanup() {
             destroy_pipeline(pipeline);
     }
     pipelines.clear();
+    for (auto &fast_key : last_pipeline_key)
+        fast_key.invalidate();
 
     {
         std::lock_guard<std::mutex> guard(shaders_mutex);
@@ -738,7 +741,7 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
             LOG_INFO("Generating vulkan spv shader {}", hash_text);
             const std::string shader_version = fmt::format("vk{}", shader::CURRENT_VERSION);
 
-            shader::usse::SpirvCode source = load_spirv_shader(*program, state.features, true, hints, maskupdate, state.shaders_path, state.shaders_log_path, shader_version, false, renderer::shader_cache_key(state));
+            shader::usse::SpirvCode source = load_spirv_shader(*program, state.features, hints, maskupdate, state.shaders_path, state.shaders_log_path, shader_version, false, renderer::shader_cache_key(state));
 
             if (source.empty()) {
                 LOG_ERROR("Vulkan shader {} generated no SPIR-V", hash_text);
@@ -908,13 +911,14 @@ vk::RenderPass PipelineCache::retrieve_render_pass(vk::Format format, bool depth
 
     // mid-scene flush
     // unity games use it to write to a buffer in a vertex shader then use it as the vertex input in the next draw
+    // (or read it in that vertex shader: the attributes that Vulkan cannot fetch are pulled by the shader)
     dependencies[4] = {
         .srcSubpass = 0,
         .dstSubpass = 0,
         .srcStageMask = vk::PipelineStageFlagBits::eVertexShader,
-        .dstStageMask = vk::PipelineStageFlagBits::eVertexInput,
+        .dstStageMask = vk::PipelineStageFlagBits::eVertexInput | vk::PipelineStageFlagBits::eVertexShader,
         .srcAccessMask = vk::AccessFlagBits::eShaderWrite,
-        .dstAccessMask = vk::AccessFlagBits::eVertexAttributeRead
+        .dstAccessMask = vk::AccessFlagBits::eVertexAttributeRead | vk::AccessFlagBits::eShaderRead
     };
 
     vk::RenderPassCreateInfo pass_info{};
@@ -951,6 +955,13 @@ vk::RenderPass PipelineCache::retrieve_render_pass(vk::Format format, bool depth
     return pass;
 }
 
+// the hints that depend on the vertex program: its attributes and, where the vertex shader pulls misaligned attributes from guest
+// memory (memory mapping), its streams
+static void set_vertex_hints(shader::Hints &hints, const SceGxmVertexProgram &vertex_program, bool pull_vertex_attributes) {
+    hints.attributes = &vertex_program.attributes;
+    hints.vertex_streams = pull_vertex_attributes ? &vertex_program.streams : nullptr;
+}
+
 vk::PipelineVertexInputStateCreateInfo PipelineCache::get_vertex_input_state(const SceGxmVertexProgram &vertex_program, MemState &mem) {
     // pointer to these objects are returned (so it needs to be static)
     // and each thread needs one (hence the thread_local)
@@ -972,13 +983,21 @@ vk::PipelineVertexInputStateCreateInfo PipelineCache::get_vertex_input_state(con
         const uint32_t component_size = gxm::attribute_format_size(static_cast<SceGxmAttributeFormat>(attribute.format));
         fetch_attributes[attribute.streamIndex].push_back({ attribute.offset, component_size * attribute.componentCount, component_size });
     }
+    // With memory mapping the vertex shader reads the attributes Vulkan cannot fetch from guest memory itself (vertex pulling,
+    // shader/vertex_pull.h): they are not in the vertex input. Without it (no buffer device addresses) such a stream is repacked
+    // to an aligned layout when it is uploaded (scene.cpp)
+    const bool pull_vertex_attributes = state.features.enable_memory_mapping;
     std::array<RealignedVertexLayout, SCE_GXM_MAX_VERTEX_STREAMS> realigned;
     std::array<uint32_t, SCE_GXM_MAX_VERTEX_STREAMS> realigned_attr_index{};
-    for (unsigned int i = 0; i < SCE_GXM_MAX_VERTEX_STREAMS; i++)
-        realigned[i] = make_realigned_vertex_layout(vertex_program.streams[i].stride, fetch_attributes[i]);
+    if (!pull_vertex_attributes) {
+        for (unsigned int i = 0; i < SCE_GXM_MAX_VERTEX_STREAMS; i++)
+            realigned[i] = make_realigned_vertex_layout(i < vertex_program.streams.size() ? vertex_program.streams[i].stride : 0, fetch_attributes[i]);
+    }
 
     for (const SceGxmVertexAttribute &attribute : vertex_program.attributes) {
         if (!vkvert->attribute_infos.contains(attribute.regIndex))
+            continue;
+        if (pull_vertex_attributes && shader::vertex_attribute_is_pulled(attribute, vertex_program.streams))
             continue;
 
         const RealignedVertexLayout &stream_layout = realigned[attribute.streamIndex];
@@ -1355,6 +1374,32 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
 
 vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiveType &type, bool consider_for_async, MemState &mem, dsmodel::PassVariant variant) {
     const GxmRecordState &record = context.record;
+    // Same inputs as the previous resolved draw of this pass variant: the same ready pipeline, no hashing and no map lookups.
+    // (A pipeline is only destroyed in cleanup(), which drops this.)
+    SceGxmFragmentProgram &fragment_program_gxm = *record.fragment_program.get(mem);
+    const VKFragmentProgram &fragment_program = *reinterpret_cast<VKFragmentProgram *>(
+        fragment_program_gxm.renderer_data.get());
+    SceGxmVertexProgram &vertex_program_gxm = *record.vertex_program.get(mem);
+    const PipelineDsInfo ds_info{ context.ds_host_format, context.ds_depth_test, context.ds_stencil_test };
+    const vk::SampleCountFlagBits samples = context.ms_scene.active ? context.ms_scene.samples : vk::SampleCountFlagBits::e1;
+    PipelineFastKey<vk::Pipeline> &fast_key = last_pipeline_key[static_cast<size_t>(variant) & 3];
+    const size_t fast_skip_offset = state.use_extended_dynamic_state ? offsetof(GxmRecordState, cull_mode) : 0;
+    const size_t fast_skip_size = state.use_extended_dynamic_state ? sizeof(GxmRecordState::cull_mode) : 0;
+    const PipelineFastKey<vk::Pipeline>::Extra fast_extra{
+        .fragment_program = record.fragment_program.address(),
+        .vertex_program = record.vertex_program.address(),
+        .blending_hash = fragment_program.blending_hash,
+        .key_hash = vertex_program_gxm.key_hash,
+        .type = static_cast<uint64_t>(type),
+        .variant = static_cast<uint64_t>(variant),
+        .color_format = static_cast<uint64_t>(record.color_surface.colorFormat),
+        .ds_format = static_cast<uint64_t>(ds_info.format),
+        .ds_tests = (ds_info.depth_test ? 1u : 0u) | (ds_info.stencil_test ? 2u : 0u),
+        .samples = static_cast<uint64_t>(samples),
+    };
+    if (fast_key.matches(&record, record_pipeline_len, fast_skip_offset, fast_skip_size, fast_extra))
+        return fast_key.pipeline();
+
     // get the hash of the current context
     // the pipeline identity: the record up to the vertex streams; with extended dynamic state the cull mode is not part of it (set per draw)
     static_assert(offsetof(GxmRecordState, cull_mode) + sizeof(GxmRecordState::cull_mode) <= record_pipeline_len, "cull_mode must be inside the hashed prefix");
@@ -1373,10 +1418,6 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
 
     // the blending, vertex-layout and primitive-type parts are mixed in below with a real hash (P14: they used to be XORed in,
     // so e.g. two different blending/layout pairs with the same XOR collided onto one pipeline)
-    SceGxmFragmentProgram &fragment_program_gxm = *record.fragment_program.get(mem);
-    const VKFragmentProgram &fragment_program = *reinterpret_cast<VKFragmentProgram *>(
-        fragment_program_gxm.renderer_data.get());
-    SceGxmVertexProgram &vertex_program_gxm = *record.vertex_program.get(mem);
     uint64_t check;
     {
         const uint64_t parts[4] = { key, fragment_program.blending_hash, vertex_program_gxm.key_hash, static_cast<uint64_t>(type) };
@@ -1399,11 +1440,9 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
 
     // the render pass is chosen per scene from the depth/stencil surface: its format and which tests exist change the pipeline,
     // and so does the facing variant of a draw split by facing
-    const PipelineDsInfo ds_info{ context.ds_host_format, context.ds_depth_test, context.ds_stencil_test };
     key ^= (static_cast<uint64_t>(ds_info.format) * 0x9E3779B97F4A7C15ull) ^ (static_cast<uint64_t>(ds_info.depth_test) << 1) ^ (static_cast<uint64_t>(ds_info.stencil_test) << 2)
         ^ (static_cast<uint64_t>(variant) * 0xC2B2AE3D27D4EB4Full);
     // B140: the sample count of the render pass the pipeline is used in
-    const vk::SampleCountFlagBits samples = context.ms_scene.active ? context.ms_scene.samples : vk::SampleCountFlagBits::e1;
     if (samples != vk::SampleCountFlagBits::e1)
         key ^= 0x9E3779B97F4A7C15ull * static_cast<uint64_t>(samples);
 
@@ -1423,8 +1462,10 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
 #endif
                 return nullptr;
             }
-            else
+            else {
+                fast_key.store(&record, record_pipeline_len, fast_skip_offset, fast_skip_size, fast_extra, it->second);
                 return it->second;
+            }
         }
         already_in_cache = true;
     } else {
@@ -1440,7 +1481,7 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
     const vk::RenderPass render_pass = use_shader_interlock ? context.current_shader_interlock_pass : context.current_render_pass;
     // update the shader hints
     context.shader_hints.color_format = record.color_surface.colorFormat;
-    context.shader_hints.attributes = &vertex_program_gxm.attributes;
+    set_vertex_hints(context.shader_hints, vertex_program_gxm, state.features.enable_memory_mapping);
 
     // A draw skipped while its pipeline compiles is lost for good unless its target is drawn again: only a colour surface that is
     // redrawn continually (can_use_deferred_compilation, surface_cache.cpp) may skip it. A new or rarely rendered target (a one-shot
@@ -2036,7 +2077,7 @@ void PipelineCache::prewarm_run(const PrewarmJob &job) {
                       recipe.pass.is_color_transient, recipe.pass.no_color, recipe.pass.has_raw_attachment, static_cast<vk::Format>(recipe.pass.ds_format))
                 : vk::RenderPass{};
             shader::Hints hints = recipe.hints;
-            hints.attributes = &vertex_program->attributes;
+            set_vertex_hints(hints, *vertex_program, state.features.enable_memory_mapping);
             const auto vertex_source = capture_program_source(*vertex_program, mem);
             const auto fragment_source = capture_program_source(*fragment_program, mem);
             const vk::Pipeline pipeline = (vertex_source.get() && fragment_source.get())
@@ -2051,7 +2092,7 @@ void PipelineCache::prewarm_run(const PrewarmJob &job) {
             }
         } else if (vertex_program) {
             shader::Hints hints = job.from_list ? recipe.hints : shader::Hints{};
-            hints.attributes = &vertex_program->attributes;
+            set_vertex_hints(hints, *vertex_program, state.features.enable_memory_mapping);
             const auto source = capture_program_source(*vertex_program, mem);
             if (source.get())
                 retrieve_shader(source.get(), vertex_program->renderer_data->hash, true, job.from_list && recipe.fragment_maskupdate, mem, hints);
@@ -2060,6 +2101,7 @@ void PipelineCache::prewarm_run(const PrewarmJob &job) {
             if (source.get()) {
                 shader::Hints base = recipe.hints;
                 base.attributes = &no_attributes; // fragment shaders do not read them
+                base.vertex_streams = nullptr;
                 bool with_raw_attachment = false;
                 const shader::Hints hints = derive_fragment_hints(state, base, recipe.record, *source.get(), recipe.vertex_output_mask, recipe.samples, with_raw_attachment);
                 retrieve_shader(source.get(), fragment_program->renderer_data->hash, false, fragment_program->is_maskupdate, mem, hints, recipe.record.is_gamma_corrected);

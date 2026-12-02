@@ -162,11 +162,11 @@ class VitaGameSettingsRepository(private val context: Context) {
         saveProfile(titleId, config, customDriverOverride, keyboardMouse)
     }
 
-    /** Existing launch callers run on Dispatchers.IO or SDLThread; never starts an EGL probe. */
+    /** Existing launch callers run on Dispatchers.IO or the session thread; never starts an EGL probe. */
     fun syncEffectiveDriverForLaunch(titleId: String): VitaCoreConfig = synchronized(CONFIG_IO_LOCK) {
         val profile = loadProfile(titleId)
         val effectiveName = resolveGpuDriverForLaunch(profile.config.customDriverName,
-            profile.config.backendRenderer, DeviceGpuInfoProvider.get(context),
+            DeviceGpuInfoProvider.get(context),
             if (profile.config.customDriverName.isBlank()) emptyList() else GpuDriverManager(context).listInstalledDrivers())
         val effective = profile.config.copy(customDriverName = effectiveName)
         if (!isUsableTitleId(titleId)) return@synchronized effective
@@ -233,14 +233,9 @@ class VitaGameSettingsRepository(private val context: Context) {
         var keyboardMouse: KeyboardMouseSettings? = null
         var overrides: Set<String>? = null
 
-        root.childElement("core")?.let { core ->
-            config = config.copy(modulesMode = core.intAttr("modules-mode", config.modulesMode))
-        }
         root.childElement("gpu")?.let { gpu ->
             rawDriverName = gpu.stringAttrOrNull("custom-driver-name")
             config = config.copy(
-                backendRenderer = gpu.stringAttr("backend-renderer", config.backendRenderer),
-                useAngle = gpu.boolAttr("use-angle", config.useAngle),
                 customDriverName = gpu.stringAttr("custom-driver-name", config.customDriverName),
                 resolutionMultiplier = gpu.floatAttr("resolution-multiplier", config.resolutionMultiplier),
                 screenFilter = gpu.stringAttr("screen-filter", config.screenFilter),
@@ -252,13 +247,11 @@ class VitaGameSettingsRepository(private val context: Context) {
                 exportAsPng = gpu.boolAttr("export-as-png", config.exportAsPng),
                 frameLimit = FrameLimit.normalize(gpu.intAttr("frame-limit", config.frameLimit)),
                 shaderCache = gpu.boolAttr("shader-cache", config.shaderCache),
-                textureCache = gpu.boolAttr("texture-cache", config.textureCache),
                 showCompileShaders = gpu.boolAttr("show-compile-shaders", config.showCompileShaders),
             )
         }
         root.childElement("audio")?.let { audio ->
             config = config.copy(
-                audioBackend = audio.stringAttr("audio-backend", config.audioBackend),
                 audioVolume = audio.intAttr("audio-volume", config.audioVolume),
                 ngsEnable = audio.boolAttr("enable-ngs", config.ngsEnable)
             )
@@ -279,7 +272,6 @@ class VitaGameSettingsRepository(private val context: Context) {
         root.childElement("debug")?.let { debug ->
             config = config.copy(
                 logActiveShaders = debug.boolAttr("log-active-shaders", config.logActiveShaders),
-                colorSurfaceDebug = debug.boolAttr("color-surface-debug", config.colorSurfaceDebug),
                 validationLayer = debug.boolAttr("validation-layer", config.validationLayer)
             )
         }
@@ -299,7 +291,6 @@ class VitaGameSettingsRepository(private val context: Context) {
                 overlayShowTouchSwitch = own.boolAttr("overlay-show-touch-switch", config.overlayShowTouchSwitch),
                 overlayScale = own.floatAttr("overlay-scale", config.overlayScale),
                 overlayOpacity = own.intAttr("overlay-opacity", config.overlayOpacity),
-                disableMotion = own.boolAttr("disable-motion", config.disableMotion),
                 touchHaptics = own.boolAttr("touch-haptics", config.touchHaptics),
                 touchHapticsPreset = own.intAttr("touch-haptics-preset", config.touchHapticsPreset)
                     .coerceIn(VitaCoreConfig.TOUCH_HAPTICS_PRESET_SOFT, VitaCoreConfig.TOUCH_HAPTICS_PRESET_STRONG),
@@ -325,8 +316,6 @@ class VitaGameSettingsRepository(private val context: Context) {
                 gamepadInvertLeftY = own.boolAttr("gamepad-invert-left-y", config.gamepadInvertLeftY),
                 gamepadInvertRightX = own.boolAttr("gamepad-invert-right-x", config.gamepadInvertRightX),
                 gamepadInvertRightY = own.boolAttr("gamepad-invert-right-y", config.gamepadInvertRightY),
-                showTouchpadCursor = own.boolAttr("show-touchpad-cursor", config.showTouchpadCursor),
-                showInfoBar = own.boolAttr("show-info-bar", config.showInfoBar),
                 micEnabled = own.boolAttr("mic-enabled", config.micEnabled),
                 micGainPercent = own.intAttr("mic-gain", config.micGainPercent),
                 micInputDevice = own.stringAttr("mic-input-device", config.micInputDevice)
@@ -356,15 +345,12 @@ class VitaGameSettingsRepository(private val context: Context) {
         doc.appendChild(root)
 
         root.appendChild(doc.createElement("core").apply {
-            setAttribute("modules-mode", config.modulesMode.toString())
             appendChild(doc.createElement("lle-modules"))
         })
         root.appendChild(doc.createElement("cpu").apply {
             setAttribute("cpu-opt", true.toString())
         })
         root.appendChild(doc.createElement("gpu").apply {
-            setAttribute("backend-renderer", config.backendRenderer)
-            setAttribute("use-angle", config.useAngle.toString())
             setAttribute("gpu-idx", "0")
             setAttribute("custom-driver-name", config.customDriverName)
             setAttribute("resolution-multiplier", config.resolutionMultiplier.toString())
@@ -377,11 +363,9 @@ class VitaGameSettingsRepository(private val context: Context) {
             setAttribute("export-as-png", config.exportAsPng.toString())
             setAttribute("frame-limit", FrameLimit.normalize(config.frameLimit).toString())
             setAttribute("shader-cache", config.shaderCache.toString())
-            setAttribute("texture-cache", config.textureCache.toString())
             setAttribute("show-compile-shaders", config.showCompileShaders.toString())
         })
         root.appendChild(doc.createElement("audio").apply {
-            setAttribute("audio-backend", config.audioBackend)
             setAttribute("audio-volume", config.audioVolume.toString())
             setAttribute("enable-ngs", config.ngsEnable.toString())
         })
@@ -399,7 +383,6 @@ class VitaGameSettingsRepository(private val context: Context) {
         })
         root.appendChild(doc.createElement("debug").apply {
             setAttribute("log-active-shaders", config.logActiveShaders.toString())
-            setAttribute("color-surface-debug", config.colorSurfaceDebug.toString())
             setAttribute("validation-layer", config.validationLayer.toString())
         })
         root.appendChild(doc.createElement("network").apply {
@@ -415,7 +398,6 @@ class VitaGameSettingsRepository(private val context: Context) {
             setAttribute("overlay-show-touch-switch", config.overlayShowTouchSwitch.toString())
             setAttribute("overlay-scale", config.overlayScale.toString())
             setAttribute("overlay-opacity", config.overlayOpacity.toString())
-            setAttribute("disable-motion", config.disableMotion.toString())
             setAttribute("touch-haptics", config.touchHaptics.toString())
             setAttribute("touch-haptics-preset", config.touchHapticsPreset.toString())
             setAttribute("touch-haptics-strength", config.touchHapticsStrength.toString())
@@ -436,8 +418,6 @@ class VitaGameSettingsRepository(private val context: Context) {
             setAttribute("gamepad-invert-left-y", config.gamepadInvertLeftY.toString())
             setAttribute("gamepad-invert-right-x", config.gamepadInvertRightX.toString())
             setAttribute("gamepad-invert-right-y", config.gamepadInvertRightY.toString())
-            setAttribute("show-touchpad-cursor", config.showTouchpadCursor.toString())
-            setAttribute("show-info-bar", config.showInfoBar.toString())
             setAttribute("mic-enabled", config.micEnabled.toString())
             setAttribute("mic-gain", config.micGainPercent.toString())
             setAttribute("mic-input-device", config.micInputDevice)
@@ -542,7 +522,7 @@ class VitaGameSettingsRepository(private val context: Context) {
 
 /** Requested settings stay unchanged; this value is only for the native next-launch projection. */
 internal fun resolveGpuDriverForLaunch(
-    requestedName: String, backendRenderer: String, device: DeviceGpuSnapshot, installed: List<InstalledGpuDriver>
-): String = if (backendRenderer != "Vulkan") "" else GpuDriverCompatibility.resolveSelection(
+    requestedName: String, device: DeviceGpuSnapshot, installed: List<InstalledGpuDriver>
+): String = GpuDriverCompatibility.resolveSelection(
     requestedName, null, device, installed
 ).nextLaunchName

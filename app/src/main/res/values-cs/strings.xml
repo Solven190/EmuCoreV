@@ -341,7 +341,6 @@
     <string name="settings_tab_about">O aplikaci</string>
     <string name="settings_tab_updates">Aktualizace</string>
     <string name="settings_core_graphics_title">Grafika</string>
-    <string name="settings_core_renderer_title">Renderer</string>
     <string name="settings_core_input_title">Ovládání na obrazovce</string>
     <string name="settings_core_audio_title">Zvuk</string>
     <string name="settings_core_pstv_mode">Povolit režim PSTV</string>
@@ -353,21 +352,14 @@
     <string name="settings_core_resolution_value">%1$.2fx měřítko vykreslování</string>
     <string name="settings_core_overlay_opacity_label">Průhlednost overlaye</string>
     <string name="settings_core_overlay_opacity_value">%1$d%%</string>
-    <string name="settings_core_renderer_label">Renderer</string>
-    <string name="settings_renderer_vulkan">Vulkan</string>
-    <string name="settings_renderer_opengl">OpenGL</string>
-    <string name="settings_use_angle">Oprava grafiky (ANGLE)</string>
-    <string name="settings_help_use_angle">Opravuje grafické problémy u her používajících renderer OpenGL. Zapněte, pokud se setkáte s blikající grafikou, černou obrazovkou nebo pády během hraní. Doporučeno pro většinu moderních zařízení s Androidem.</string>
     <string name="settings_core_screen_filter_label">Filtr obrazovky</string>
     <string name="settings_filter_bilinear">Bilineární</string>
     <string name="settings_filter_nearest">Nejbližší</string>
     <string name="settings_core_anisotropic_label">Anizotropní filtrování</string>
     <string name="settings_core_anisotropic_value">%1$dx</string>
-    <string name="settings_core_texture_cache">Mezipaměť textur</string>
     <string name="settings_core_async_pipeline">Asynchronní kompilace pipeline</string>
     <string name="settings_core_shader_compilation_notice">Zobrazit oznámení o kompilaci shaderů</string>
     <string name="settings_core_gamepad_overlay">Zobrazit overlay gamepadu</string>
-    <string name="settings_core_touchpad_cursor">Zobrazit kurzor touchpadu</string>
     <string name="settings_core_overlay_scale_label">Měřítko overlaye</string>
     <string name="settings_core_overlay_scale_value">%1$.1fx</string>
     <string name="settings_core_disable_motion">Zakázat pohybové senzory</string>
@@ -393,13 +385,9 @@
     <string name="settings_gamepad_swap_sticks">Prohodit páčky</string>
     <string name="settings_gamepad_invert_left_y">Invertovat osu Y levé páčky</string>
     <string name="settings_gamepad_invert_right_y">Invertovat osu Y pravé páčky</string>
-    <string name="settings_core_audio_backend_label">Zvukový backend</string>
-    <string name="settings_audio_backend_sdl">SDL</string>
-    <string name="settings_audio_backend_cubeb">Cubeb</string>
     <string name="settings_core_audio_volume_label">Hlasitost zvuku</string>
     <string name="settings_core_audio_volume_value">%1$d%%</string>
     <string name="settings_core_ngs_enable">Povolit zvuk NGS</string>
-    <string name="settings_core_reload">Znovu načíst nastavení jádra</string>
     <string name="settings_packages_folder">Složka balíčků</string>
     <string name="settings_change_folder">Změnit složku</string>
     <string name="settings_clear_folder">Vymazat složku</string>
@@ -453,14 +441,11 @@
     <string name="settings_help_frame_limit">Omezuje zobrazované snímky bez změny časování emulované konzole Vita. Použijte 30 nebo 45 FPS pro snížení spotřeby energie a tepla.</string>
     <string name="settings_help_vsync">Snižuje trhání obrazu, ale v některých hrách může snížit výkon.\n\nPoužijte pro zlepšení čistoty obrazu, škálování nebo vizuální stability u her, které již běží dobře. Snižte hodnotu nebo obnovte výchozí, pokud klesne FPS, telefon se zahřívá nebo je grafika nestabilní.</string>
     <string name="settings_help_resolution">Vyšší hodnoty dělají obraz ostřejší, ale spotřebovávají více výkonu GPU.\n\nPoužijte pro zlepšení čistoty obrazu, škálování nebo vizuální stability u her, které již běží dobře. Snižte hodnotu nebo obnovte výchozí, pokud klesne FPS, telefon se zahřívá nebo je grafika nestabilní.</string>
-    <string name="settings_help_renderer">Vulkan je obvykle nejlepší volbou. OpenGL může pomoci na zařízeních se slabou podporou Vulkanu.\n\nVulkan je obvykle nejlepší volbou pro rychlost a moderní ovladače Androidu. Zkuste OpenGL pouze tehdy, když se Vulkan nepodaří spustit, zobrazuje rozbitou grafiku nebo má vaše zařízení špatnou podporu Vulkanu.</string>
     <string name="settings_help_screen_filter">Bilineární vyhlazuje obraz. Nejbližší zachovává ostřejší hrany.\n\nPoužijte pro zlepšení čistoty obrazu, škálování nebo vizuální stability u her, které již běží dobře. Snižte hodnotu nebo obnovte výchozí, pokud klesne FPS, telefon se zahřívá nebo je grafika nestabilní.</string>
     <string name="settings_help_anisotropic">Zlepšuje čistotu textur pod úhlem, ale může snižovat výkon.\n\nPoužijte pro zlepšení čistoty obrazu, škálování nebo vizuální stability u her, které již běží dobře. Snižte hodnotu nebo obnovte výchozí, pokud klesne FPS, telefon se zahřívá nebo je grafika nestabilní.</string>
-    <string name="settings_help_texture_cache">Uchovává textury v mezipaměti, aby se snížila opakovaná práce.\n\nPoužijte pro snížení škubání shaderů nebo textur po prvním spuštění. Vypněte ji pouze tehdy, když hra po uložení do mezipaměti zobrazuje poškozené textury, černou obrazovku nebo opakované pády.</string>
     <string name="settings_help_async_pipeline">Kompiluje grafické pipeline na pozadí, aby se snížilo škubání.\n\nPoužijte pro snížení škubání shaderů nebo textur po prvním spuštění. Vypněte ji pouze tehdy, když hra po uložení do mezipaměti zobrazuje poškozené textury, černou obrazovku nebo opakované pády.</string>
     <string name="settings_help_shader_compilation_notice">Zobrazuje, když se kompilují nové shadery.\n\nPoužijte, když chcete, aby rozhraní emulátoru nebo prezentace systému ve hře odpovídaly vašim preferencím. Ponechte výchozí, pokud nepotřebujete další informace nebo vizuální změnu.</string>
     <string name="settings_help_gamepad_overlay">Zobrazuje ovládání na obrazovce, když nepoužíváte fyzický ovladač.\n\nPoužijte, aby dotykové ovládání nebo ovladač působily blíže způsobu, jakým hrajete. Neměňte, pokud ovládání již působí správně, protože extrémní hodnoty mohou ztížit míření, nabídky nebo funkce dotykové obrazovky.</string>
-    <string name="settings_help_touchpad_cursor">Zobrazuje dotykový kurzor pro hry, které používají přední nebo zadní dotykový vstup.\n\nPoužijte, aby dotykové ovládání nebo ovladač působily blíže způsobu, jakým hrajete. Neměňte, pokud ovládání již působí správně, protože extrémní hodnoty mohou ztížit míření, nabídky nebo funkce dotykové obrazovky.</string>
     <string name="settings_help_overlay_scale">Mění velikost ovládání na obrazovce.\n\nPoužijte, aby dotykové ovládání nebo ovladač působily blíže způsobu, jakým hrajete. Neměňte, pokud ovládání již působí správně, protože extrémní hodnoty mohou ztížit míření, nabídky nebo funkce dotykové obrazovky.</string>
     <string name="settings_help_overlay_opacity">Mění průhlednost ovládání na obrazovce.\n\nPoužijte, aby dotykové ovládání nebo ovladač působily blíže způsobu, jakým hrajete. Neměňte, pokud ovládání již působí správně, protože extrémní hodnoty mohou ztížit míření, nabídky nebo funkce dotykové obrazovky.</string>
     <string name="settings_help_disable_motion">Vypíná pohybové ovládání z vašeho zařízení.\n\nPoužijte, aby dotykové ovládání nebo ovladač působily blíže způsobu, jakým hrajete. Neměňte, pokud ovládání již působí správně, protože extrémní hodnoty mohou ztížit míření, nabídky nebo funkce dotykové obrazovky.</string>
@@ -475,7 +460,6 @@
     <string name="settings_help_gamepad_vibration">Umožňuje podporovaným fyzickým ovladačům chvět se během hraní.</string>
     <string name="settings_help_gamepad_swap_sticks">Prohazuje osy levé a pravé páčky. Užitečné pro hry nebo ovladače s neobvyklým směrováním páček.</string>
     <string name="settings_help_gamepad_invert_y">Obrátí vertikální pohyb páčky pro ovládání kamery nebo míření.</string>
-    <string name="settings_help_audio_backend">Přepíná zvukový výstupní engine.\n\nPoužijte, když je zvuk v konkrétní hře příliš hlasitý, příliš tichý, zpožděný, zkreslený nebo chybí. Ponechte výchozí hodnoty, pokud je zvuk čistý, protože změna zvukových cest může přidat latenci nebo praskání.</string>
     <string name="settings_help_audio_volume">Upravuje hlasitost zvuku emulátoru.\n\nPoužijte, když je zvuk v konkrétní hře příliš hlasitý, příliš tichý, zpožděný, zkreslený nebo chybí. Ponechte výchozí hodnoty, pokud je zvuk čistý, protože změna zvukových cest může přidat latenci nebo praskání.</string>
     <string name="settings_help_ngs_enable">Ponechává zvuk NGS konzole Vita zapnutý pro běžný zvuk hry.\n\nPoužijte, když je zvuk v konkrétní hře příliš hlasitý, příliš tichý, zpožděný, zkreslený nebo chybí. Ponechte výchozí hodnoty, pokud je zvuk čistý, protože změna zvukových cest může přidat latenci nebo praskání.</string>
     <string name="settings_help_packages_folder">Vyberte složku používanou pro místní soubory balíčků Vita.\n\nPoužijte, když máte balíčky Vita v samostatné složce a chcete, aby je EmuCoreV rychle našel. Zvolte stabilní složku a vyhněte se dočasným složkám stahování, které může Android nebo čistící aplikace smazat.</string>
@@ -484,8 +468,6 @@
     <string name="settings_packages_selected">Vybráno: %1$s</string>
     <string name="settings_show_live_area_screen">Zobrazit obrazovku LiveArea</string>
     <string name="settings_help_show_live_area_screen">V případě potřeby zobrazí před spuštěním hry obrazovku LiveArea.\n\nPoužijte, když chcete, aby rozhraní emulátoru nebo prezentace systému ve hře odpovídaly vašim preferencím. Ponechte výchozí, pokud nepotřebujete další informace nebo vizuální změnu.</string>
-    <string name="settings_show_info_bar">Zobrazit informační lištu</string>
-    <string name="settings_help_show_info_bar">V případě potřeby zobrazí systémovou informační lištu konzole Vita.\n\nPoužijte, když chcete, aby rozhraní emulátoru nebo prezentace systému ve hře odpovídaly vašim preferencím. Ponechte výchozí, pokud nepotřebujete další informace nebo vizuální změnu.</string>
     <string name="settings_app_language">Jazyk aplikace</string>
     <string name="settings_help_app_language">Jazyk používaný rozhraním EmuCoreV.\n\nPoužijte pro sladění jazyka aplikace nebo emulované konzole Vita s hrami, které hrajete. Ponechte Systém/výchozí, když chcete, aby Android nebo hra zvolily automaticky.</string>
     <string name="settings_app_language_system">Výchozí systém</string>
@@ -525,11 +507,6 @@
     <string name="settings_help_confirm_button">Nastaví potvrzovací tlačítko používané emulovaným systémem.\n\nPoužijte jej, aby dotykové ovládání nebo ovladač odpovídaly tomu, jak jste zvyklí hrát. Neměňte jej, když už ovládání působí správně, protože extrémní hodnoty mohou ztížit míření, ovládání nabídek nebo dotykové funkce.</string>
     <string name="settings_confirm_cross">Křížek</string>
     <string name="settings_confirm_circle">Kolečko</string>
-    <string name="settings_modules_mode">Režim modulů</string>
-    <string name="settings_help_modules_mode">Řídí, jak se načítají systémové moduly.\n\nPoužijte jej, když má konkrétní hra problémy s kompatibilitou, chybí systémové chování nebo se vyskytují neobvyklé potíže s načítáním. Ponechte výchozí hodnotu, pokud se hry již správně spouštějí a hrají, protože změna může přinést nové chyby.</string>
-    <string name="settings_modules_mode_automatic">Automaticky</string>
-    <string name="settings_modules_mode_auto_manual">Auto + ručně</string>
-    <string name="settings_modules_mode_manual">Ručně</string>
     <string name="settings_shader_cache">Cache shaderů</string>
     <string name="settings_help_shader_cache">Uchovává zkompilované shadery mezi spuštěními, aby se snížilo škubání.\n\nPoužijte jej ke snížení škubání shaderů nebo textur po prvním spuštění. Vypněte jej jen tehdy, když hra zobrazuje poškozené textury, černé obrazovky nebo opakované pády po ukládání do cache.</string>
     <string name="settings_import_textures">Importovat textury</string>
@@ -597,7 +574,6 @@
     <string name="settings_gpu_driver_status_active">Vybrán vlastní ovladač: %1$s</string>
     <string name="settings_gpu_driver_status_active_desc">Vybráno pro Vulkan. Aktuálně používaný ovladač nebyl potvrzen.</string>
     <string name="settings_gpu_driver_status_renderer">Je vybrán vlastní ovladač, ale renderer je %1$s</string>
-    <string name="settings_gpu_driver_status_renderer_desc">Vlastní ovladače GPU fungují pouze s Vulkanem. Chcete-li tento ovladač použít, přepněte renderer na Vulkan.</string>
     <string name="settings_gpu_driver_status_broken">Archiv ovladače je neúplný: %1$s nebyl nalezen</string>
     <string name="settings_gpu_driver_status_broken_desc">Metadata ovladače existují, ale chybí knihovna Vulkan. Přeinstalujte ovladač.</string>
     <string name="settings_log_active_shaders">Logovat aktivní shadery</string>
@@ -606,8 +582,6 @@
     <string name="settings_help_compatibility_warnings">Zapisuje upozornění na kompatibilitu z běhového prostředí do logu.\n\nPoužijte je jen při sběru logů nebo diagnostice chyby. Pro hraní je nechte vypnuté, protože ladicí funkce mohou zpomalovat emulátor, zaplňovat logy nebo zobrazovat vizuální overlaye určené jen vývojářům.</string>
     <string name="settings_archive_install_log">Log instalace archivu</string>
     <string name="settings_help_archive_install_log">Přidává podrobnější logy během instalace obsahu.\n\nPoužijte je jen při sběru logů nebo diagnostice chyby. Pro hraní je nechte vypnuté, protože ladicí funkce mohou zpomalovat emulátor, zaplňovat logy nebo zobrazovat vizuální overlaye určené jen vývojářům.</string>
-    <string name="settings_color_surface_debug">Ladění barevných povrchů</string>
-    <string name="settings_help_color_surface_debug">Zvýrazňuje povrchy pro ladění grafiky.\n\nPoužijte je jen při sběru logů nebo diagnostice chyby. Pro hraní je nechte vypnuté, protože ladicí funkce mohou zpomalovat emulátor, zaplňovat logy nebo zobrazovat vizuální overlaye určené jen vývojářům.</string>
     <string name="settings_discord_rich_presence">Discord Rich Presence</string>
     <string name="settings_help_discord_rich_presence">Umožňuje integraci stavu Discord, když je k dispozici.\n\nPoužijte ji, když chcete, aby rozhraní emulátoru nebo zobrazení systému ve hře odpovídalo vašim představám. Pokud nepotřebujete další informace nebo vizuální změnu, ponechte výchozí nastavení.</string>
     <string name="settings_check_for_updates">Kontrolovat aktualizace</string>
@@ -860,7 +834,6 @@
     <string name="emulation_menu_resolution_value">%1$.1fx měřítko vykreslování</string>
     <string name="settings_resolution_multiplier">Násobitel rozlišení</string>
     <string name="settings_stretch_display_area">Roztáhnout oblast zobrazení</string>
-    <string name="settings_vsync">V-Sync</string>
     <string name="settings_pstv_mode">Režim PSTV</string>
     <string name="settings_tab_customization">Přizpůsobení</string>
     <string name="customization_preview_title">Náhled</string>
@@ -1458,7 +1431,6 @@
     <string name="savestate_unsupported_version">Vytvořeno starší verzí — nelze načíst</string>
     <string name="native_ui_saves_unsupported">Vytvořeno starší verzí — nelze načíst</string>
     <string name="emulation_savestate_other_version_boot_toast">Rychlé uložení vytvořila jiná verze aplikace a nelze jej načíst. Hra se spouští normálně; soubor byl zachován.</string>
-    <string name="emulation_savestate_vulkan_only">Uložené stavy vyžadují renderer Vulkan</string>
     <string name="emulation_savestate_refused_no_game">Neběží žádná hra, stav nelze uložit</string>
     <string name="emulation_savestate_refused_exiting">Hra se zavírá, zkuste to později</string>
     <string name="emulation_savestate_refused_loading">Hra se ještě načítá, zkuste to za chvíli</string>
@@ -1654,7 +1626,6 @@
     <string name="rear_touch_zone_top">Horní polovina</string>
     <string name="rear_touch_zone_bottom">Dolní polovina</string>
     <string name="rear_touch_zone_center">Střed</string>
-    <string name="emulation_menu_resolution_vulkan_only">Pouze Vulkan</string>
     <string name="emulation_menu_resolution_applying">Použití rozlišení…</string>
     <string name="settings_gpu_driver_status_missing_selection">Vybraný ovladač není dostupný: %1$s</string>
     <string name="settings_gpu_driver_status_incompatible_selection">Vybraný ovladač není kompatibilní s tímto GPU.</string>
@@ -2170,4 +2141,23 @@
     <string name="guest_transfer_speed">%1$s/s</string>
     <string name="guest_transfer_time_left">zbývá %1$s</string>
     <string name="guest_transfer_unsupported">Tento typ obsahu není podporován</string>
+    <string name="native_ui_set_standby_auto">Automaticky přejít do pohotovostního režimu</string>
+    <string name="native_ui_set_wifi_settings">Nastavení Wi-Fi</string>
+    <string name="native_ui_set_wifi">Wi-Fi</string>
+    <string name="native_ui_set_save_ap_auto">Ukládat přístupové body automaticky</string>
+    <string name="native_ui_set_inet_test">Test připojení k internetu</string>
+    <string name="native_ui_set_inet_status">Stav připojení k internetu</string>
+    <string name="native_ui_set_wireless_controllers">Bezdrátové ovladače</string>
+    <string name="native_ui_set_enable_vibration">Povolit vibrace</string>
+    <string name="native_ui_set_bt_devices">Zařízení Bluetooth®</string>
+    <string name="native_ui_set_bt">Funkce Bluetooth®</string>
+    <string name="native_ui_set_bt_mic">Upřednostnit mikrofon zařízení Bluetooth®</string>
+    <string name="native_ui_set_external_keyboard">Externí klávesnice</string>
+    <string name="native_ui_set_type">Typ</string>
+    <string name="native_ui_set_screen_lock">Zámek obrazovky</string>
+    <string name="native_ui_set_require_passcode">Potvrdit přístupový kód při odemknutí</string>
+    <string name="native_ui_set_change_passcode">Změnit přístupový kód</string>
+    <string name="native_ui_set_signup">Registrace</string>
+    <string name="native_ui_set_edition_suffix" translatable="false">EmuCoreV Edition</string>
+    <string name="native_ui_clear_all">Vymazat vše</string>
 </resources>

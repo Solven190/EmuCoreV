@@ -18,6 +18,7 @@
 #pragma once
 
 #include <renderer/commands.h>
+#include <renderer/gpu_event.h>
 #include <renderer/types.h>
 
 #include <functional>
@@ -87,7 +88,7 @@ void process_batch(State &state, MemState &mem, Config &config, CommandList &com
 void process_batches(State &state, const FeatureState &features, MemState &mem, Config &config, int64_t max_wait_ms = 500);
 void start_render_thread(State &state, DisplayState &display, GxmState &gxm, MemState &mem, Config &config);
 void stop_render_thread(State &state);
-bool init(FrameHost &frame, std::unique_ptr<State> &state, Backend backend, const Config &config, const Root &root_paths);
+bool init(FrameHost &frame, std::unique_ptr<State> &state, const Config &config, const Root &root_paths);
 
 void set_depth_bias(State &state, Context *ctx, bool is_front, int factor, int units);
 void set_depth_func(State &state, Context *ctx, bool is_front, SceGxmDepthFunc depth_func);
@@ -165,7 +166,10 @@ template <typename... Args>
 int send_single_command(State &state, Context *ctx, const CommandOpcode opcode, bool wait, Args... arguments) {
     // Make a temporary command list
     int status = CommandErrorCodePending; // Pending.
-    auto cmd = make_command(ctx ? ctx->alloc_func : generic_command_allocate, ctx ? ctx->free_func : generic_command_free,
+    // Bind by reference: a ternary over std::function and a function pointer would copy (and heap-allocate) per command.
+    static const CommandAllocFunc generic_alloc = generic_command_allocate;
+    static const CommandFreeFunc generic_free = generic_command_free;
+    auto cmd = make_command(ctx ? ctx->alloc_func : generic_alloc, ctx ? ctx->free_func : generic_free,
         opcode, wait ? &status : nullptr, arguments...);
 
     if (!cmd) {
@@ -197,8 +201,6 @@ VulkanDeviceInfo enumerate_vulkan_devices(const std::string &custom_driver_name 
 namespace texture {
 
 // Paletted textures.
-void palette_texture_to_rgba_4(uint32_t *dst, const uint8_t *src, uint32_t width, uint32_t height, const uint32_t *palette);
-void palette_texture_to_rgba_8(uint32_t *dst, const uint8_t *src, uint32_t width, uint32_t height, const uint32_t *palette);
 void yuv420_texture_to_rgb(uint8_t profile, bool chroma_swapped, uint8_t *dst, const uint8_t *src, uint32_t width, uint32_t height, uint32_t layout_width, uint32_t layout_height, bool is_p3);
 void yuv422_texture_to_rgb(uint8_t profile, uint32_t swizzle, uint8_t *dst, const uint8_t *src, uint32_t width, uint32_t height);
 const uint32_t *get_texture_palette(const SceGxmTexture &texture, const MemState &mem);
@@ -207,19 +209,6 @@ const uint32_t *get_texture_palette(const SceGxmTexture &texture, const MemState
 SceGxmTextureBaseFormat get_matching_decompressed_format(SceGxmTextureBaseFormat fmt);
 
 bool is_astc_format(SceGxmTextureBaseFormat base_format);
-
-/**
- * \brief Try to resolve Z-order of block compressed texture
- *
- * \param fmt    Texture base format.
- * \param dest   Destination texture data. Size must be sufficient enough of align(width, 4) * align(height,4) * 4 (bytes).
- * \param data   Source data to solve.
- * \param width  Texture width.
- * \param height Texture height.
- *
- * \return Void.
- */
-void resolve_z_order_compressed_texture(SceGxmTextureBaseFormat fmt, void *dest, const void *data, const uint32_t width, const uint32_t height);
 
 /**
  * \brief Try to decompress texture to 32-bit RGBA.
@@ -235,19 +224,6 @@ void resolve_z_order_compressed_texture(SceGxmTextureBaseFormat fmt, void *dest,
 uint32_t decompress_compressed_texture(SceGxmTextureBaseFormat fmt, void *dest, const void *data, const uint32_t width, const uint32_t height);
 
 /**
- * \brief Decompresses all the blocks of a block compressed texture and stores the resulting pixels in 'image'.
- *
- * Output results is in format RGBA, with each channel being 8 bits.
- *
- * \param width             Texture width.
- * \param height            Texture height.
- * \param block_storage     Pointer to compressed blocks.
- * \param image             Pointer to the image where the decompressed pixels will be stored.
- * \param format_id         Id of the compressed format, in order: BC1 (DXT1), BC2 (DXT3), BC3 (DXT5), BC4U (RGTC1), BC4S (RGTC1), BC5U (RGTC2) or BC5S (RGTC2).
- */
-void decompress_bc_image(uint32_t width, uint32_t height, const uint8_t *block_storage, uint32_t *image, const uint8_t format_id);
-
-/**
  * \brief Try to decompress texture to 16-bit RGB floating point color.
  *
  * \param fmt    Texture base format.
@@ -260,33 +236,17 @@ void decompress_bc_image(uint32_t width, uint32_t height, const uint8_t *block_s
  */
 void decompress_packed_float_e5m9m9m9(SceGxmTextureBaseFormat fmt, void *dest, const void *data, const uint32_t width, const uint32_t height);
 
-/**
- * \brief Solves Z-order on all the blocks of a block compressed texture and stores the resulting pixels in 'dest'.
- *
- * Output results is in format RGBA, with each channel being 8 bits.
- *
- * \param width         Texture width.
- * \param height        Texture height.
- * \param src           Pointer to compressed blocks.
- * \param dest          Pointer to the image where the decompressed pixels will be stored.
- * \param block_size    The size of a compressed block in (8 bytes or 16 bytes)
- */
-void resolve_z_order_compressed_image(uint32_t width, uint32_t height, const uint8_t *src, uint8_t *dest, const uint32_t block_size);
-
 // Convert x8u24 (or u24x8) format to f32 (only keep the u24 part)
 // Do not use a depth-stencil format as x8d24 is not supported on all GPUs for Vulkan
 void convert_x8u24_to_f32(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);
 void convert_U8U3U3U2_to_U8U8U8U8(void *dest, const void *data, const uint32_t width, const uint32_t height);
-void convert_x8u24_to_u24x8(void *dest, const void *data, const uint32_t width, const uint32_t height);
 void convert_f32m_to_f32(void *dest, const void *data, const uint32_t width, const uint32_t height);
 void convert_u2f10f10f10_to_f16f16f16f16(void *dest, const void *data, const uint32_t width, const uint32_t height, const SceGxmTextureFormat format);
 
 // U1U5U5U5 textures keep their 1-bit field in bit 15 (ABGR, ARGB, 1BGR, 1RGB) or in
 // bit 0 (U5U5U5U1_RGBA/BGRA, U5U5U5X1_RGB1/BGR1, for which this returns true).
-// Uploads rotate the texels so that each backend sees a single layout.
+// Uploads rotate the texels so that the renderer sees a single layout.
 bool is_u5u5u5u1(const SceGxmTextureFormat format);
-void convert_u5u5u5u1_to_u1u5u5u5(void *dest, const void *data, const uint32_t width, const uint32_t height);
-void convert_u1u5u5u5_to_u5u5u5u1(void *dest, const void *data, const uint32_t width, const uint32_t height);
 
 void swizzled_texture_to_linear_texture(uint8_t *dest, const uint8_t *src, uint16_t width, uint16_t height, uint8_t bits_per_pixel);
 void tiled_texture_to_linear_texture(uint8_t *dest, const uint8_t *src, uint16_t width, uint16_t height, uint8_t bits_per_pixel);
@@ -296,7 +256,6 @@ uint16_t get_upload_mip(const uint16_t true_mip, const uint16_t width, const uin
 uint32_t decode_morton2_x(uint32_t code);
 uint32_t decode_morton2_y(uint32_t code);
 uint32_t encode_morton(uint16_t x, uint16_t y, uint16_t width, uint16_t height);
-bool can_texture_be_unswizzled_without_decode(SceGxmTextureBaseFormat fmt, bool is_vulkan);
 uint32_t get_compressed_size(SceGxmTextureBaseFormat base_format, uint32_t width, uint32_t height);
 // hash of the texture bytes only (the palette of P4/P8 textures is hashed on its own), 0 when the range is not mapped
 uint64_t hash_texture_pixels(const SceGxmTexture &texture, uint32_t texture_size, const MemState &mem);

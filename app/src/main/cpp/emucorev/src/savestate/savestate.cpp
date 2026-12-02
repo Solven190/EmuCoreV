@@ -59,6 +59,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -70,6 +71,9 @@
 namespace emucorev::savestate {
 
 namespace {
+
+// The renderer backend id older saves store in the meta block (the former renderer::Backend::Vulkan); only Vulkan saves exist.
+constexpr uint32_t kVulkanCoreFlag = 1;
 
 constexpr uint32_t kMemoryFormatVersion = 1;
 constexpr const char *kEngineRevision = "emucorev-savestate-17";
@@ -97,6 +101,31 @@ private:
     KernelState &kernel_;
     bool engaged_ = false;
 };
+
+// A launch with a shader cache compiles the cached shaders on the render thread (progress screen) before its loop
+// reaches the snapshot boundary; that can take far longer than the gate budget. Wait for it while it keeps advancing,
+// so a save state loaded at launch never fails just because the cache is warm.
+static bool wait_launch_precompile(renderer::State &renderer) {
+    if (!renderer.precompile_requested)
+        return true;
+    constexpr auto stall_budget = std::chrono::seconds(10); // no shader compile and no startup step takes this long
+    int last_progress = -1;
+    auto last_change = std::chrono::steady_clock::now();
+    while (!renderer.precompile_complete.load(std::memory_order_acquire)) {
+        if (renderer.render_abort.load(std::memory_order_relaxed))
+            return false;
+        const auto now = std::chrono::steady_clock::now();
+        const int progress = renderer.precompile_progress.load(std::memory_order_relaxed);
+        if (progress != last_progress) {
+            last_progress = progress;
+            last_change = now;
+        } else if (now - last_change > stall_budget) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
 
 class ScopedSnapshotGate {
 public:
@@ -259,28 +288,17 @@ void read_guest_chunk(const MemState &mem, Address address, uint8_t *out, size_t
         return;
     }
 
-    // Copy page by page, sourcing externally mapped pages from their host buffer.
-    size_t done = 0;
-    while (done < size) {
-        const Address current = address + static_cast<Address>(done);
-        const size_t page_remaining = kPageSize - (current & (kPageSize - 1));
-        const size_t chunk = std::min(size - done, page_remaining);
-        const uint8_t *source = nullptr;
-
+    // Copy page by page, sourcing externally mapped pages from their host buffer. Pinned pages (NGS objects the game
+    // GPU-mapped around) live in the arena; the mapped buffer holds stale bytes of them.
+    mem.arena_pins.read_guest_bytes(mem.memory.get(), address, out, size, [&](Address current) -> const uint8_t * {
         for (const auto &entry : mem.external_mapping) {
             const uint64_t map_start = static_cast<uint64_t>(entry.second.address);
             const uint64_t map_end = map_start + entry.second.size;
-            if (current >= map_start && current < map_end) {
-                source = reinterpret_cast<const uint8_t *>(entry.first) + (current - map_start);
-                break;
-            }
+            if (current >= map_start && current < map_end)
+                return reinterpret_cast<const uint8_t *>(entry.first) + (current - map_start);
         }
-
-        if (!source)
-            source = mem.memory.get() + current;
-        std::memcpy(out + done, source, chunk);
-        done += chunk;
-    }
+        return nullptr;
+    });
 }
 
 void write_guest_chunk(MemState &mem, Address address, const uint8_t *data, size_t size) {
@@ -305,7 +323,7 @@ bool write_meta(EmuEnvState &emuenv, BufferWriter &writer, const std::string &ap
     writer.u64(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                          std::chrono::system_clock::now().time_since_epoch())
                                          .count()));
-    writer.u32(static_cast<uint32_t>(emuenv.backend_renderer));
+    writer.u32(kVulkanCoreFlag);
     writer.u32(emuenv.kernel.cpu_opt ? 1u : 0u);
     write_string_field(writer, emuenv.io.title_id);
     write_string_field(writer, app_version);
@@ -928,6 +946,7 @@ bool read_gxm(EmuEnvState &emuenv, const std::vector<uint8_t> &data, std::string
     gxm::restore_fragment_programs(emuenv, fragment_programs);
     LOG_DEBUG("[savestate] gxm: vertex programs");
     gxm::restore_vertex_programs(emuenv, vertex_programs);
+    gxm::rebuild_shader_patcher_caches(emuenv, fragment_programs, vertex_programs);
     LOG_DEBUG("[savestate] gxm: memory regions");
     gxm::restore_memory_regions(emuenv, regions);
     LOG_DEBUG("[savestate] gxm: sync objects");
@@ -1309,7 +1328,7 @@ bool read_audio(EmuEnvState &emuenv, const std::vector<uint8_t> &data, std::stri
     }
 
     // The old guest workers have already exited at this restore stage. Remove
-    // their bindings before rebuilding the saved topology: SDL selects S16
+    // their bindings before rebuilding the saved topology: the device selects S16
     // for one bound stream and a float mixer for multiple bound streams.
     // Pure snapshot/backend validation above must leave live ports untouched.
     emuenv.audio.stop_all_ports();
@@ -1342,17 +1361,13 @@ bool read_audio(EmuEnvState &emuenv, const std::vector<uint8_t> &data, std::stri
         reopened.emplace(info.id, std::move(port));
     }
 
-    // Bind every saved stream before loading queues. Binding another SDL
+    // Bind every saved stream before loading queues. Binding another playback
     // stream updates the destination format of all streams on the device.
     // Keep ownership local until all queues succeed so failure unbinds every
     // replacement and cannot leave partially restored audio running.
     for (const AudioPortSnapshot &info : snapshot.ports) {
-        if (info.codec == 1)
-            SDL_ClearError();
         if (!emuenv.audio.adapter->restore_port_state(*reopened.at(info.id), info.pending_state)) {
             error = "failed to restore audio playback queue";
-            if (info.codec == 1 && *SDL_GetError())
-                error += std::string(": ") + SDL_GetError();
             return false;
         }
     }
@@ -1825,6 +1840,11 @@ Result save_state(EmuEnvState &emuenv, const fs::path &path, const std::string &
         return result;
     }
 
+    if (!wait_launch_precompile(*emuenv.renderer)) {
+        result.status = Status::InternalError;
+        result.error = "renderer launch shader precompile did not finish";
+        return result;
+    }
     ScopedSnapshotGate gxm_host(emuenv.gxm.display_snapshot_gate,
         emuenv.gxm.display_host_thread.joinable());
     if (!gxm_host) {
@@ -2192,8 +2212,7 @@ Result load_state(EmuEnvState &emuenv, const fs::path &path, bool allow_cross_se
     // them (gpu_caps.h mapping_snapshot_compatible): guest RAM is the truth of all of them.
     const bool mapping_compatible = renderer::vulkan::mapping_snapshot_compatible(static_cast<int>(gpu_snapshot.mapping_method),
         static_cast<int>(emuenv.renderer->mapping_method));
-    if (emuenv.renderer->current_backend == renderer::Backend::Vulkan
-        && mapping_compatible
+    if (mapping_compatible
         && emuenv.renderer->res_multiplier != gpu_snapshot.resolution) {
         std::string resolution_error;
         const auto switched = emucorev::live_resolution::apply(emuenv, gpu_snapshot.resolution, resolution_error);
@@ -2202,8 +2221,7 @@ Result load_state(EmuEnvState &emuenv, const fs::path &path, bool allow_cross_se
         else if (switched != emucorev::live_resolution::Result::Unchanged)
             LOG_WARN("[savestate] load: cannot switch to the save's resolution {}x: {}", gpu_snapshot.resolution, resolution_error);
     }
-    if (emuenv.renderer->current_backend != renderer::Backend::Vulkan
-        || !mapping_compatible
+    if (!mapping_compatible
         || emuenv.renderer->res_multiplier != gpu_snapshot.resolution) {
         result.status = Status::ConfigurationMismatch;
         result.error = "GPU configuration differs from save state";
@@ -2240,6 +2258,11 @@ Result load_state(EmuEnvState &emuenv, const fs::path &path, bool allow_cross_se
     }
 
     LOG_DEBUG("[savestate] load: sections read, stopping world (cross_session={})", cross_session);
+    if (!wait_launch_precompile(*emuenv.renderer)) {
+        result.status = Status::InternalError;
+        result.error = "renderer launch shader precompile did not finish";
+        return result;
+    }
     ScopedSnapshotGate gxm_host(emuenv.gxm.display_snapshot_gate,
         emuenv.gxm.display_host_thread.joinable());
     if (!gxm_host) {
@@ -2561,7 +2584,7 @@ Result prepare_launch_gpu_config(EmuEnvState &emuenv, const fs::path &path) {
         return fail(Status::UnsupportedVersion, unsupported_engine_version_reason(result.meta.engine_version));
     if (emuenv.io.title_id.empty() || result.meta.title_id != emuenv.io.title_id)
         return fail(Status::TitleMismatch, "save state belongs to another title");
-    if (result.meta.core_flags != static_cast<uint32_t>(renderer::Backend::Vulkan))
+    if (result.meta.core_flags != kVulkanCoreFlag)
         return fail(Status::UnsupportedVersion, "save states require Vulkan");
 
     // No configuration is changed until the container checksums and complete
@@ -2576,15 +2599,11 @@ Result prepare_launch_gpu_config(EmuEnvState &emuenv, const fs::path &path) {
         return fail(Status::InvalidFile, "invalid saved GPU configuration");
 
     auto current = emuenv.cfg.current_config;
-    if (current.backend_renderer != "Vulkan")
-        LOG_WARN("[savestate] launch with a save state forces Vulkan over the configured backend '{}' (B149)", current.backend_renderer);
-    current.backend_renderer = "Vulkan";
     // a state of a mapped method loads under the method the renderer picks (gpu_caps.h mapping_override_for_saved); disabled and the
     // host-pointer import ask for the method they were recorded with (used when the driver offers it, choose_mapping_method)
     current.memory_mapping_override = renderer::vulkan::mapping_override_for_saved(static_cast<int>(snapshot.mapping_method));
     current.resolution_multiplier = snapshot.resolution;
     emuenv.cfg.current_config = std::move(current);
-    emuenv.backend_renderer = renderer::Backend::Vulkan;
     return result;
 }
 

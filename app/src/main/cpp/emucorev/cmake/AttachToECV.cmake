@@ -12,17 +12,12 @@ get_filename_component(VITA3K_VENDOR_DIR "${EMUCOREV_BRIDGE_DIR}/ECV" ABSOLUTE)
 set(VITA3K_CORE_DIR "${VITA3K_VENDOR_DIR}/ECV")
 
 include("${EMUCOREV_BRIDGE_DIR}/cmake/CoreTargetFilter.cmake")
-include("${EMUCOREV_BRIDGE_DIR}/cmake/PatchSdlPrefix.cmake")
-
-# Rewrite vita3k's SDL TUs that hardcode SDL_JAVA_PREFIX = com_sbro_emucorev_core_sdl
-# back to the upstream org_libsdl_app, without modifying the ECV tree.
-# Our Kotlin SDL classes now live in package org.libsdl.app to match.
-emucorev_patch_sdl_prefix("${VITA3K_CORE_DIR}" "${VITA3K_VENDOR_DIR}")
 
 target_include_directories(ECV PRIVATE
     "${EMUCOREV_BRIDGE_DIR}/include"
     "${VITA3K_CORE_DIR}"
     "${VITA3K_CORE_DIR}/android/jni"
+    "${VITA3K_CORE_DIR}/camera/include"
     "${VITA3K_CORE_DIR}/dialog/include"
     "${VITA3K_CORE_DIR}/ngs/include"
     "${VITA3K_VENDOR_DIR}/external/vita-toolchain/src"
@@ -37,7 +32,7 @@ get_filename_component(ECV_ORACLE_HOOKS_DIR "${EMUCOREV_BRIDGE_DIR}/../../../../
 if(ECV_ORACLE AND EXISTS "${ECV_ORACLE_HOOKS_DIR}/ecv_oracle.h")
     file(GLOB ECV_ORACLE_SOURCES CONFIGURE_DEPENDS "${ECV_ORACLE_HOOKS_DIR}/*.cpp")
     target_sources(ECV PRIVATE ${ECV_ORACLE_SOURCES})
-    foreach(oracle_target ECV kernel renderer mem audio ctrl touch app modules)
+    foreach(oracle_target ECV kernel renderer mem audio ctrl touch app modules cpu)
         target_include_directories(${oracle_target} PRIVATE "${ECV_ORACLE_HOOKS_DIR}")
         target_compile_definitions(${oracle_target} PRIVATE ECV_ORACLE=1)
         # lab recorder (tools/oracles/core-hooks/ecv_prof.h): flicker provenance + wasted-work profiling, same debug-only condition
@@ -94,7 +89,6 @@ set(EMUCOREV_BRIDGE_SOURCES
     "${EMUCOREV_BRIDGE_DIR}/src/input_overlay_bridge.cpp"
     "${EMUCOREV_BRIDGE_DIR}/src/input_state.cpp"
     "${EMUCOREV_BRIDGE_DIR}/src/keyboard_mouse_bridge.cpp"
-    "${EMUCOREV_BRIDGE_DIR}/src/emu_surface_bridge.cpp"
     "${EMUCOREV_BRIDGE_DIR}/src/native_lib_bridge.cpp"
     "${EMUCOREV_BRIDGE_DIR}/src/savestate_bridge.cpp"
     "${EMUCOREV_BRIDGE_DIR}/src/savestate/archive.cpp"
@@ -134,9 +128,15 @@ if(ANDROID)
     target_include_directories(emucorev-core-tests PRIVATE
         "$<TARGET_PROPERTY:ECV,INCLUDE_DIRECTORIES>"
         "${VITA3K_CORE_DIR}/modules"
-        "$<TARGET_PROPERTY:cubeb,INCLUDE_DIRECTORIES>"
         "${VITA3K_VENDOR_DIR}/external/LibAtrac9/C/src")
     target_link_libraries(emucorev-core-tests PRIVATE ECV googletest)
     target_compile_definitions(emucorev-core-tests PRIVATE
         "$<TARGET_PROPERTY:ECV,COMPILE_DEFINITIONS>")
+
+    # The NGS signal path against what it replaced, incl. the real libswresample (statically linked here, no emulator involved).
+    add_executable(emucorev-ngs-parity EXCLUDE_FROM_ALL
+        "${EMUCOREV_BRIDGE_DIR}/../../../test/core-api/ngs_parity_tests.cpp"
+        "${VITA3K_CORE_DIR}/ngs/src/float_resampler.cpp")
+    target_include_directories(emucorev-ngs-parity PRIVATE "${VITA3K_CORE_DIR}/ngs/include")
+    target_link_libraries(emucorev-ngs-parity PRIVATE ffmpeg googletest)
 endif()

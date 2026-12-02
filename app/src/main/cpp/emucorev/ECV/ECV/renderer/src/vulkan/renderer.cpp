@@ -62,6 +62,7 @@
 
 #if ECV_ORACLE
 #include <ecv_gpu_trace.h>
+#include <ecv_nanbits.h>
 #endif
 #if ECV_LAB_PROF
 #include <ecv_prof.h>
@@ -72,7 +73,7 @@
 #endif
 
 #ifdef __ANDROID__
-#include <SDL3/SDL_system.h>
+#include <android/api-level.h>
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <util/float_to_half.h>
@@ -735,7 +736,10 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         bool support_dyn_rendering = false;
         bool support_ext_dyn_state = false;
         bool support_local_read = false;
+        bool support_float_controls = false;
         const std::map<std::string_view, bool *> optional_extensions = {
+            // SignedZeroInfNanPreserve for the programs that test for NaN (core in Vulkan 1.2)
+            { VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME, &support_float_controls },
             { vk::KHRGetMemoryRequirements2ExtensionName, &temp_bool },
             // can be used by vma to improve performance
             { vk::KHRDedicatedAllocationExtensionName, &support_dedicated_allocations },
@@ -847,8 +851,8 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
 #endif
 
 #ifdef __ANDROID__
-        support_android_buffer_import &= SDL_GetAndroidSDKVersion() >= 26;
-        support_unix_fd_import &= SDL_GetAndroidSDKVersion() >= 26;
+        support_android_buffer_import &= android_get_device_api_level() >= 26;
+        support_unix_fd_import &= android_get_device_api_level() >= 26;
 #endif
 
         bool has_cached_host_memory = false;
@@ -1027,6 +1031,13 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         }
 
         features.preserve_f16_nan_as_u16 = static_cast<bool>(physical_device_features.independentBlend);
+
+        // Programs that test for NaN declare SignedZeroInfNanPreserve (shader/spirv_recompiler.cpp). Without it a driver may assume NaN
+        // and Inf never occur and fold the test away (Adreno 840 stock: NaN from the Uncharted wall shader reached the HDR buffer).
+        if (support_float_controls || physical_device_properties.apiVersion >= VK_API_VERSION_1_2) {
+            const auto float_controls = physical_device.getProperties2KHR<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceFloatControlsProperties>();
+            features.preserve_float_nan = static_cast<bool>(float_controls.get<vk::PhysicalDeviceFloatControlsProperties>().shaderSignedZeroInfNanPreserveFloat32);
+        }
 
         // the Vita depth range rule (gpu_caps.h DepthRangePath): with depth clamp the pipeline clamps depth and the shader clips
         // behind the eye and at the far plane (clip distances, else a fragment discard); without depth clamp the vertex shader
@@ -1635,6 +1646,10 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     if (features.direct_fragcolor)
         select_fbfetch_split(*this);
 
+#if ECV_ORACLE
+    ecv::oracle::nanbits::run(*this); // does the driver keep NaN-pattern words that travel through float values (debug builds only)
+#endif
+
     texture_cache.init(texture_folder(), game_id);
 
 #ifndef NDEBUG
@@ -2138,6 +2153,7 @@ uint32_t VKState::get_features_mask() {
             bool fragment_depth_clip : 1;
             bool support_vertex_stores : 1;
             bool support_fragment_stores : 1;
+            bool preserve_float_nan : 1;
         };
         uint32_t value;
     } features_mask;
@@ -2158,6 +2174,7 @@ uint32_t VKState::get_features_mask() {
     features_mask.fragment_depth_clip = features.fragment_depth_clip;
     features_mask.support_vertex_stores = features.support_vertex_stores;
     features_mask.support_fragment_stores = features.support_fragment_stores;
+    features_mask.preserve_float_nan = features.preserve_float_nan;
 
     return features_mask.value;
 }
@@ -2739,8 +2756,8 @@ static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, con
         support_memory_mapping &= support_standard_layout;
 
 #ifdef __ANDROID__
-        support_android_buffer_import &= SDL_GetAndroidSDKVersion() >= 26;
-        support_unix_fd_import &= SDL_GetAndroidSDKVersion() >= 26;
+        support_android_buffer_import &= android_get_device_api_level() >= 26;
+        support_unix_fd_import &= android_get_device_api_level() >= 26;
 #endif
 
         if (support_memory_mapping) {

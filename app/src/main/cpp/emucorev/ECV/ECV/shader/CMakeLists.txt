@@ -16,12 +16,13 @@ add_library(
 	src/usse_decode_helpers.cpp
 	src/usse_translator_entry.cpp
 	src/usse_utilities.cpp
+	src/vertex_pull.cpp
 	src/spirv_recompiler.cpp
 )
 
 target_include_directories(shader PUBLIC include)
 target_link_libraries(shader PUBLIC features gxm util)
-target_link_libraries(shader PRIVATE SPIRV spirv-cross-glsl)
+target_link_libraries(shader PRIVATE SPIRV)
 
 # Marshmallow Tracy linking
 if(TRACY_ENABLE_ON_CORE_COMPONENTS)

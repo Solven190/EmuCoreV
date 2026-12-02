@@ -341,7 +341,6 @@
     <string name="settings_tab_about">درباره</string>
     <string name="settings_tab_updates">به‌روزرسانی‌ها</string>
     <string name="settings_core_graphics_title">گرافیک</string>
-    <string name="settings_core_renderer_title">رندرکننده</string>
     <string name="settings_core_input_title">کنترل‌های روی صفحه</string>
     <string name="settings_core_audio_title">صدا</string>
     <string name="settings_core_pstv_mode">فعال کردن حالت PSTV</string>
@@ -353,21 +352,14 @@
     <string name="settings_core_resolution_value">مقیاس رندر %1$.2fx</string>
     <string name="settings_core_overlay_opacity_label">شفافیت اورلی</string>
     <string name="settings_core_overlay_opacity_value">%1$d%%</string>
-    <string name="settings_core_renderer_label">رندرکننده</string>
-    <string name="settings_renderer_vulkan">Vulkan</string>
-    <string name="settings_renderer_opengl">OpenGL</string>
-    <string name="settings_use_angle">رفع مشکل گرافیک (ANGLE)</string>
-    <string name="settings_help_use_angle">مشکلات گرافیکی بازی‌هایی که از رندرکننده OpenGL استفاده می‌کنند را برطرف می‌کند. اگر در حین بازی با تصویر لرزان، صفحه سیاه یا خرابی مواجه شدید، این گزینه را روشن کنید. برای بیشتر دستگاه‌های اندرویدی مدرن توصیه می‌شود.</string>
     <string name="settings_core_screen_filter_label">فیلتر صفحه</string>
     <string name="settings_filter_bilinear">دوخطی</string>
     <string name="settings_filter_nearest">نزدیک‌ترین</string>
     <string name="settings_core_anisotropic_label">فیلتر ناهمسانگرد</string>
     <string name="settings_core_anisotropic_value">%1$dx</string>
-    <string name="settings_core_texture_cache">مخزن بافت</string>
     <string name="settings_core_async_pipeline">کامپایل ناهمزمان خط لوله</string>
     <string name="settings_core_shader_compilation_notice">نمایش اعلان کامپایل شیدر</string>
     <string name="settings_core_gamepad_overlay">نمایش اورلی دسته‌بازی</string>
-    <string name="settings_core_touchpad_cursor">نمایش نشانگر تاچ‌پد</string>
     <string name="settings_core_overlay_scale_label">مقیاس اورلی</string>
     <string name="settings_core_overlay_scale_value">%1$.1fx</string>
     <string name="settings_core_disable_motion">غیرفعال کردن حسگرهای حرکت</string>
@@ -393,13 +385,9 @@
     <string name="settings_gamepad_swap_sticks">جابه‌جایی آنالوگ‌ها</string>
     <string name="settings_gamepad_invert_left_y">معکوس کردن محور Y آنالوگ چپ</string>
     <string name="settings_gamepad_invert_right_y">معکوس کردن محور Y آنالوگ راست</string>
-    <string name="settings_core_audio_backend_label">بک‌اند صدا</string>
-    <string name="settings_audio_backend_sdl">SDL</string>
-    <string name="settings_audio_backend_cubeb">Cubeb</string>
     <string name="settings_core_audio_volume_label">بلندی صدا</string>
     <string name="settings_core_audio_volume_value">%1$d%%</string>
     <string name="settings_core_ngs_enable">فعال کردن صدای NGS</string>
-    <string name="settings_core_reload">بارگذاری مجدد تنظیمات هسته</string>
     <string name="settings_packages_folder">پوشه بسته‌ها</string>
     <string name="settings_change_folder">تغییر پوشه</string>
     <string name="settings_clear_folder">پاک کردن پوشه</string>
@@ -453,14 +441,11 @@
     <string name="settings_help_frame_limit">فریم‌های ارائه‌شده را بدون تغییر زمان‌بندی Vita شبیه‌سازی‌شده محدود می‌کند. برای کاهش مصرف انرژی و گرما از ۳۰ یا ۴۵ FPS استفاده کنید.</string>
     <string name="settings_help_vsync">پارگی تصویر را کاهش می‌دهد، اما ممکن است عملکرد را در برخی بازی‌ها پایین بیاورد.\n\nاز این گزینه برای بهبود وضوح تصویر، مقیاس یا پایداری بصری در بازی‌هایی که از قبل خوب اجرا می‌شوند استفاده کنید. اگر FPS افت کرد، گوشی داغ شد یا گرافیک ناپایدار شد، آن را کاهش دهید یا پیش‌فرض را بازیابی کنید.</string>
     <string name="settings_help_resolution">مقادیر بالاتر تصویر را واضح‌تر می‌کنند، اما توان GPU بیشتری مصرف می‌کنند.\n\nاز این گزینه برای بهبود وضوح تصویر، مقیاس یا پایداری بصری در بازی‌هایی که از قبل خوب اجرا می‌شوند استفاده کنید. اگر FPS افت کرد، گوشی داغ شد یا گرافیک ناپایدار شد، آن را کاهش دهید یا پیش‌فرض را بازیابی کنید.</string>
-    <string name="settings_help_renderer">Vulkan معمولاً بهترین انتخاب است. OpenGL می‌تواند روی دستگاه‌هایی با پشتیبانی ضعیف از Vulkan کمک کند.\n\nVulkan معمولاً برای سرعت و درایورهای مدرن اندروید بهترین انتخاب است. تنها زمانی OpenGL را امتحان کنید که Vulkan اجرا نمی‌شود، گرافیک خراب نشان می‌دهد یا دستگاه شما پشتیبانی ضعیفی از Vulkan دارد.</string>
     <string name="settings_help_screen_filter">دوخطی تصویر را صاف می‌کند. نزدیک‌ترین لبه‌های تیزتری را حفظ می‌کند.\n\nاز این گزینه برای بهبود وضوح تصویر، مقیاس یا پایداری بصری در بازی‌هایی که از قبل خوب اجرا می‌شوند استفاده کنید. اگر FPS افت کرد، گوشی داغ شد یا گرافیک ناپایدار شد، آن را کاهش دهید یا پیش‌فرض را بازیابی کنید.</string>
     <string name="settings_help_anisotropic">وضوح بافت را در زوایا بهبود می‌دهد، اما ممکن است عملکرد را کاهش دهد.\n\nاز این گزینه برای بهبود وضوح تصویر، مقیاس یا پایداری بصری در بازی‌هایی که از قبل خوب اجرا می‌شوند استفاده کنید. اگر FPS افت کرد، گوشی داغ شد یا گرافیک ناپایدار شد، آن را کاهش دهید یا پیش‌فرض را بازیابی کنید.</string>
-    <string name="settings_help_texture_cache">بافت‌ها را در حافظه نهان نگه می‌دارد تا کارهای تکراری کاهش یابد.\n\nاز این گزینه برای کاهش لرزش شیدر یا بافت پس از اولین اجرا استفاده کنید. فقط زمانی آن را غیرفعال کنید که بازی پس از ذخیره‌سازی در حافظه نهان بافت‌های خراب، صفحه سیاه یا خرابی‌های تکرارشدنی نشان دهد.</string>
     <string name="settings_help_async_pipeline">خط لوله‌های گرافیکی را در پس‌زمینه کامپایل می‌کند تا لرزش کاهش یابد.\n\nاز این گزینه برای کاهش لرزش شیدر یا بافت پس از اولین اجرا استفاده کنید. فقط زمانی آن را غیرفعال کنید که بازی پس از ذخیره‌سازی در حافظه نهان بافت‌های خراب، صفحه سیاه یا خرابی‌های تکرارشدنی نشان دهد.</string>
     <string name="settings_help_shader_compilation_notice">زمانی که شیدرهای جدید در حال کامپایل هستند را نشان می‌دهد.\n\nاز این گزینه زمانی استفاده کنید که می‌خواهید رابط شبیه‌ساز یا نمایش سیستمی درون‌بازی با ترجیحات شما مطابقت داشته باشد. اگر به اطلاعات اضافه یا تغییر بصری نیاز ندارید، آن را روی پیش‌فرض بگذارید.</string>
     <string name="settings_help_gamepad_overlay">وقتی از دسته فیزیکی استفاده نمی‌کنید، کنترل‌های روی صفحه را نمایش می‌دهد.\n\nاز این گزینه برای نزدیک‌تر کردن حس ورودی لمسی یا دسته به روش بازی خود استفاده کنید. وقتی کنترل‌ها از قبل درست حس می‌شوند از تغییر آن پرهیز کنید، زیرا مقادیر افراطی می‌توانند نشانه‌گیری، منوها یا ویژگی‌های لمسی را سخت‌تر کنند.</string>
-    <string name="settings_help_touchpad_cursor">نشانگر لمسی را برای بازی‌هایی که از ورودی لمسی جلو یا عقب استفاده می‌کنند نمایش می‌دهد.\n\nاز این گزینه برای نزدیک‌تر کردن حس ورودی لمسی یا دسته به روش بازی خود استفاده کنید. وقتی کنترل‌ها از قبل درست حس می‌شوند از تغییر آن پرهیز کنید، زیرا مقادیر افراطی می‌توانند نشانه‌گیری، منوها یا ویژگی‌های لمسی را سخت‌تر کنند.</string>
     <string name="settings_help_overlay_scale">اندازه کنترل‌های روی صفحه را تغییر می‌دهد.\n\nاز این گزینه برای نزدیک‌تر کردن حس ورودی لمسی یا دسته به روش بازی خود استفاده کنید. وقتی کنترل‌ها از قبل درست حس می‌شوند از تغییر آن پرهیز کنید، زیرا مقادیر افراطی می‌توانند نشانه‌گیری، منوها یا ویژگی‌های لمسی را سخت‌تر کنند.</string>
     <string name="settings_help_overlay_opacity">میزان شفافیت کنترل‌های روی صفحه را تغییر می‌دهد.\n\nاز این گزینه برای نزدیک‌تر کردن حس ورودی لمسی یا دسته به روش بازی خود استفاده کنید. وقتی کنترل‌ها از قبل درست حس می‌شوند از تغییر آن پرهیز کنید، زیرا مقادیر افراطی می‌توانند نشانه‌گیری، منوها یا ویژگی‌های لمسی را سخت‌تر کنند.</string>
     <string name="settings_help_disable_motion">کنترل‌های حرکتی دستگاه شما را خاموش می‌کند.\n\nاز این گزینه برای نزدیک‌تر کردن حس ورودی لمسی یا دسته به روش بازی خود استفاده کنید. وقتی کنترل‌ها از قبل درست حس می‌شوند از تغییر آن پرهیز کنید، زیرا مقادیر افراطی می‌توانند نشانه‌گیری، منوها یا ویژگی‌های لمسی را سخت‌تر کنند.</string>
@@ -475,7 +460,6 @@
     <string name="settings_help_gamepad_vibration">به دسته‌های فیزیکی پشتیبانی‌شده اجازه می‌دهد هنگام بازی بلرزند.</string>
     <string name="settings_help_gamepad_swap_sticks">محورهای آنالوگ چپ و راست را جابه‌جا می‌کند. برای بازی‌ها یا دسته‌هایی با مسیریابی غیرمعمول آنالوگ مفید است.</string>
     <string name="settings_help_gamepad_invert_y">حرکت عمودی آنالوگ را برای کنترل دوربین یا نشانه‌گیری وارونه می‌کند.</string>
-    <string name="settings_help_audio_backend">موتور خروجی صدا را تغییر می‌دهد.\n\nاز این گزینه زمانی استفاده کنید که صدا در بازی خاصی بیش از حد بلند، بیش از حد کم، تأخیری، مخدوش یا قطع است. اگر صدا سالم است پیش‌فرض‌ها را نگه دارید، زیرا تغییر مسیرهای صدا می‌تواند تأخیر یا خش اضافه کند.</string>
     <string name="settings_help_audio_volume">بلندی صدای شبیه‌ساز را تنظیم می‌کند.\n\nاز این گزینه زمانی استفاده کنید که صدا در بازی خاصی بیش از حد بلند، بیش از حد کم، تأخیری، مخدوش یا قطع است. اگر صدا سالم است پیش‌فرض‌ها را نگه دارید، زیرا تغییر مسیرهای صدا می‌تواند تأخیر یا خش اضافه کند.</string>
     <string name="settings_help_ngs_enable">صدای NGS Vita را برای صدای عادی بازی فعال نگه می‌دارد.\n\nاز این گزینه زمانی استفاده کنید که صدا در بازی خاصی بیش از حد بلند، بیش از حد کم، تأخیری، مخدوش یا قطع است. اگر صدا سالم است پیش‌فرض‌ها را نگه دارید، زیرا تغییر مسیرهای صدا می‌تواند تأخیر یا خش اضافه کند.</string>
     <string name="settings_help_packages_folder">پوشه مورد استفاده برای فایل‌های بسته محلی Vita را انتخاب کنید.\n\nزمانی از این گزینه استفاده کنید که بسته‌های Vita را در پوشه‌ای جداگانه نگه می‌دارید و می‌خواهید EmuCoreV سریع آن‌ها را پیدا کند. یک پوشه پایدار انتخاب کنید و از پوشه‌های دانلود موقت که اندروید یا پاک‌کننده‌ها ممکن است حذف کنند پرهیز کنید.</string>
@@ -484,8 +468,6 @@
     <string name="settings_packages_selected">انتخاب‌شده: %1$s</string>
     <string name="settings_show_live_area_screen">نمایش صفحه LiveArea</string>
     <string name="settings_help_show_live_area_screen">در صورت نیاز، صفحه LiveArea را پیش از شروع بازی نمایش می‌دهد.\n\nاز این گزینه زمانی استفاده کنید که می‌خواهید رابط شبیه‌ساز یا نمایش سیستمی درون‌بازی با ترجیحات شما مطابقت داشته باشد. اگر به اطلاعات اضافه یا تغییر بصری نیاز ندارید، آن را روی پیش‌فرض بگذارید.</string>
-    <string name="settings_show_info_bar">نمایش نوار اطلاعات</string>
-    <string name="settings_help_show_info_bar">نوار اطلاعات سیستم Vita را در صورت نیاز نمایش می‌دهد.\n\nاز این گزینه زمانی استفاده کنید که می‌خواهید رابط شبیه‌ساز یا نمایش سیستمی درون‌بازی با ترجیحات شما مطابقت داشته باشد. اگر به اطلاعات اضافه یا تغییر بصری نیاز ندارید، آن را روی پیش‌فرض بگذارید.</string>
     <string name="settings_app_language">زبان برنامه</string>
     <string name="settings_help_app_language">زبانی که رابط EmuCoreV استفاده می‌کند.\n\nاز این گزینه برای مطابقت دادن زبان برنامه یا Vita شبیه‌سازی‌شده با بازی‌هایی که انجام می‌دهید استفاده کنید. وقتی می‌خواهید اندروید یا بازی به‌طور خودکار انتخاب کند، گزینه پیش‌فرض سیستم را نگه دارید.</string>
     <string name="settings_app_language_system">پیش‌فرض سیستم</string>
@@ -525,11 +507,6 @@
     <string name="settings_help_confirm_button">دکمه تأیید مورد استفاده سیستم شبیه‌سازی‌شده را تنظیم می‌کند.\n\nاز این گزینه برای نزدیک‌تر کردن حس ورودی لمسی یا دسته به روش بازی خود استفاده کنید. وقتی کنترل‌ها از قبل درست حس می‌شوند از تغییر آن پرهیز کنید، زیرا مقادیر افراطی می‌توانند نشانه‌گیری، منوها یا ویژگی‌های لمسی را سخت‌تر کنند.</string>
     <string name="settings_confirm_cross">ضربدر</string>
     <string name="settings_confirm_circle">دایره</string>
-    <string name="settings_modules_mode">حالت ماژول‌ها</string>
-    <string name="settings_help_modules_mode">نحوه بارگذاری ماژول‌های سیستم را کنترل می‌کند.\n\nاگر بازی خاصی مشکل سازگاری، رفتار سیستمی ناموجود یا مشکلات بارگذاری غیرمعمول دارد، از این گزینه استفاده کنید. اگر بازی‌ها از قبل به‌درستی اجرا و بازی می‌شوند، مقدار پیش‌فرض را نگه دارید، زیرا تغییر آن می‌تواند مشکلات جدیدی ایجاد کند.</string>
-    <string name="settings_modules_mode_automatic">خودکار</string>
-    <string name="settings_modules_mode_auto_manual">خودکار + دستی</string>
-    <string name="settings_modules_mode_manual">دستی</string>
     <string name="settings_shader_cache">مخزن شیدر</string>
     <string name="settings_help_shader_cache">شیدرهای کامپایل‌شده را بین اجراها نگه می‌دارد تا لرزش کاهش یابد.\n\nاز این گزینه برای کاهش لرزش شیدر یا بافت پس از اولین اجرا استفاده کنید. فقط زمانی آن را غیرفعال کنید که بازی پس از ذخیره‌سازی در حافظه نهان بافت‌های خراب، صفحه سیاه یا خرابی‌های تکرارشدنی نشان دهد.</string>
     <string name="settings_import_textures">درون‌بری بافت‌ها</string>
@@ -597,7 +574,6 @@
     <string name="settings_gpu_driver_status_active">درایور سفارشی انتخاب شد: %1$s</string>
     <string name="settings_gpu_driver_status_active_desc">برای Vulkan انتخاب شده است. درایور در حال اجرا تأیید نشده است.</string>
     <string name="settings_gpu_driver_status_renderer">درایور سفارشی انتخاب شده است، اما رندرکننده %1$s است</string>
-    <string name="settings_gpu_driver_status_renderer_desc">درایورهای GPU سفارشی فقط با Vulkan کار می‌کنند. برای استفاده از این درایور، رندرکننده را به Vulkan تغییر دهید.</string>
     <string name="settings_gpu_driver_status_broken">آرشیو درایور ناقص است: %1$s پیدا نشد</string>
     <string name="settings_gpu_driver_status_broken_desc">فراداده درایور وجود دارد، اما کتابخانه Vulkan در دسترس نیست. درایور را دوباره نصب کنید.</string>
     <string name="settings_log_active_shaders">ثبت شیدرهای فعال</string>
@@ -606,8 +582,6 @@
     <string name="settings_help_compatibility_warnings">هشدارهای سازگاری را از زمان اجرا در گزارش ثبت می‌کند.\n\nتنها زمانی از این گزینه استفاده کنید که در حال جمع‌آوری گزارش یا عیب‌یابی هستید. برای بازی آن را خاموش نگه دارید، زیرا ویژگی‌های اشکال‌زدایی می‌توانند شبیه‌ساز را کند کنند، گزارش‌ها را پر کنند یا اورلی‌های مخصوص توسعه‌دهنده را نمایش دهند.</string>
     <string name="settings_archive_install_log">گزارش نصب آرشیو</string>
     <string name="settings_help_archive_install_log">در حین نصب محتوا گزارش‌های دقیق‌تری اضافه می‌کند.\n\nتنها زمانی از این گزینه استفاده کنید که در حال جمع‌آوری گزارش یا عیب‌یابی هستید. برای بازی آن را خاموش نگه دارید، زیرا ویژگی‌های اشکال‌زدایی می‌توانند شبیه‌ساز را کند کنند، گزارش‌ها را پر کنند یا اورلی‌های مخصوص توسعه‌دهنده را نمایش دهند.</string>
-    <string name="settings_color_surface_debug">اشکال‌زدایی سطح رنگ</string>
-    <string name="settings_help_color_surface_debug">سطوح را برای اشکال‌زدایی گرافیک برجسته می‌کند.\n\nتنها زمانی از این گزینه استفاده کنید که در حال جمع‌آوری گزارش یا عیب‌یابی هستید. برای بازی آن را خاموش نگه دارید، زیرا ویژگی‌های اشکال‌زدایی می‌توانند شبیه‌ساز را کند کنند، گزارش‌ها را پر کنند یا اورلی‌های مخصوص توسعه‌دهنده را نمایش دهند.</string>
     <string name="settings_discord_rich_presence">حضور غنی Discord</string>
     <string name="settings_help_discord_rich_presence">در صورت وجود، ادغام وضعیت Discord را فعال می‌کند.\n\nاز این گزینه زمانی استفاده کنید که می‌خواهید رابط شبیه‌ساز یا نمایش سیستمی درون‌بازی با ترجیحات شما مطابقت داشته باشد. اگر به اطلاعات اضافه یا تغییر بصری نیاز ندارید، آن را روی پیش‌فرض بگذارید.</string>
     <string name="settings_check_for_updates">بررسی به‌روزرسانی‌ها</string>
@@ -860,7 +834,6 @@
     <string name="emulation_menu_resolution_value">مقیاس رندر %1$.1fx</string>
     <string name="settings_resolution_multiplier">ضریب تفکیک‌پذیری</string>
     <string name="settings_stretch_display_area">گسترش ناحیه نمایش</string>
-    <string name="settings_vsync">همگام‌سازی عمودی</string>
     <string name="settings_pstv_mode">حالت PlayStation TV</string>
     <string name="settings_tab_customization">شخصی‌سازی</string>
     <string name="customization_preview_title">پیش‌نمایش</string>
@@ -1456,7 +1429,6 @@
     <string name="savestate_unsupported_version">با نسخه قدیمی‌تر ساخته شده — قابل بارگیری نیست</string>
     <string name="native_ui_saves_unsupported">با نسخه قدیمی‌تر ساخته شده — قابل بارگیری نیست</string>
     <string name="emulation_savestate_other_version_boot_toast">ذخیره سریع با نسخه دیگری از برنامه ساخته شده و بارگیری نمی‌شود. بازی به‌صورت عادی اجرا می‌شود؛ فایل حفظ شد.</string>
-    <string name="emulation_savestate_vulkan_only">ذخیره وضعیت به رندرر Vulkan نیاز دارد</string>
     <string name="emulation_savestate_refused_no_game">بازی‌ای در حال اجرا نیست، بنابراین وضعیت ذخیره نمی‌شود</string>
     <string name="emulation_savestate_refused_exiting">بازی در حال بسته شدن است، بعداً دوباره امتحان کنید</string>
     <string name="emulation_savestate_refused_loading">بازی هنوز در حال بارگذاری است، کمی بعد دوباره امتحان کنید</string>
@@ -1652,7 +1624,6 @@
     <string name="rear_touch_zone_top">نیمه بالا</string>
     <string name="rear_touch_zone_bottom">نیمه پایین</string>
     <string name="rear_touch_zone_center">مرکز</string>
-    <string name="emulation_menu_resolution_vulkan_only">فقط Vulkan</string>
     <string name="emulation_menu_resolution_applying">در حال اعمال وضوح…</string>
     <string name="settings_gpu_driver_status_missing_selection">درایور انتخاب‌شده در دسترس نیست: %1$s</string>
     <string name="settings_gpu_driver_status_incompatible_selection">درایور انتخاب‌شده با این GPU سازگار نیست.</string>
@@ -2160,4 +2131,23 @@
     <string name="guest_transfer_speed">%1$s/ث</string>
     <string name="guest_transfer_time_left">%1$s باقی مانده</string>
     <string name="guest_transfer_unsupported">این نوع محتوا پشتیبانی نمی‌شود</string>
+    <string name="native_ui_set_standby_auto">ورود خودکار به حالت آماده‌باش</string>
+    <string name="native_ui_set_wifi_settings">تنظیمات Wi-Fi</string>
+    <string name="native_ui_set_wifi">Wi-Fi</string>
+    <string name="native_ui_set_save_ap_auto">ذخیره خودکار نقطه دسترسی</string>
+    <string name="native_ui_set_inet_test">آزمایش اتصال اینترنت</string>
+    <string name="native_ui_set_inet_status">وضعیت اتصال اینترنت</string>
+    <string name="native_ui_set_wireless_controllers">کنترلرهای بی‌سیم</string>
+    <string name="native_ui_set_enable_vibration">فعال‌سازی لرزش</string>
+    <string name="native_ui_set_bt_devices">دستگاه‌های Bluetooth®</string>
+    <string name="native_ui_set_bt">قابلیت Bluetooth®</string>
+    <string name="native_ui_set_bt_mic">اولویت با میکروفون دستگاه Bluetooth®</string>
+    <string name="native_ui_set_external_keyboard">صفحه‌کلید خارجی</string>
+    <string name="native_ui_set_type">نوع</string>
+    <string name="native_ui_set_screen_lock">قفل صفحه</string>
+    <string name="native_ui_set_require_passcode">تأیید رمز عبور هنگام باز کردن قفل</string>
+    <string name="native_ui_set_change_passcode">تغییر رمز عبور</string>
+    <string name="native_ui_set_signup">ثبت‌نام</string>
+    <string name="native_ui_set_edition_suffix" translatable="false">EmuCoreV Edition</string>
+    <string name="native_ui_clear_all">پاک کردن همه</string>
 </resources>

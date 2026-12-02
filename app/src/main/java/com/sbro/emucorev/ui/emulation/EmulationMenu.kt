@@ -515,8 +515,7 @@ private fun MenuSelectedContent(
             EmulationMenuTab.Display -> DisplayTab(config = config, callbacks = callbacks)
             EmulationMenuTab.Shaders -> RetroArchShaderFeaturePanel(
                 context = RetroArchShaderUiContext.IN_GAME,
-                titleId = gameId,
-                vulkanRenderer = config.backendRenderer.equals("Vulkan", ignoreCase = true)
+                titleId = gameId
             )
             EmulationMenuTab.Cheats -> if (cheatsAvailable) CheatsTab(gameId = gameId, cheats = cheats, callbacks = callbacks)
             EmulationMenuTab.System -> SystemTab(config = config, callbacks = callbacks)
@@ -567,16 +566,6 @@ private fun GameTab(
             valueRange = 0f..100f,
             steps = 19,
             onValueChange = { callbacks.onAudioVolume(it.roundToInt()) }
-        )
-        MenuToggleRow(
-            label = stringResource(R.string.settings_show_info_bar),
-            checked = config.showInfoBar,
-            onCheckedChange = callbacks.onInfoBar
-        )
-        MenuToggleRow(
-            label = stringResource(R.string.settings_core_touchpad_cursor),
-            checked = config.showTouchpadCursor,
-            onCheckedChange = callbacks.onTouchpadCursor
         )
     }
 }
@@ -730,8 +719,8 @@ private fun ControlsTab(config: VitaCoreConfig, controlsVisible: Boolean, callba
 @Composable
 private fun DisplayTab(config: VitaCoreConfig, callbacks: EmulationMenuCallbacks) {
     // Only options the running session can apply immediately are offered (see LiveGraphicsSettings).
-    val live = remember(config.backendRenderer, callbacks.liveResolutionLimit) {
-        LiveGraphicsSettings.liveOptions(LiveGraphicsSettings.capabilities(config, callbacks.liveResolutionLimit))
+    val live = remember(callbacks.liveResolutionLimit) {
+        LiveGraphicsSettings.liveOptions(LiveGraphicsSettings.capabilities(callbacks.liveResolutionLimit))
     }
     MenuSection(
         title = stringResource(R.string.emulation_menu_section_display),
@@ -757,15 +746,6 @@ private fun DisplayTab(config: VitaCoreConfig, callbacks: EmulationMenuCallbacks
                     Text(stringResource(R.string.emulation_menu_resolution_applying), style = MaterialTheme.typography.bodySmall)
                 }
             }
-        } else if (!config.backendRenderer.equals("Vulkan", ignoreCase = true)) {
-            // OpenGL sessions cannot switch live: say so instead of hiding the row.
-            MenuChipRow(
-                label = stringResource(R.string.settings_core_resolution_label),
-                selected = 0,
-                options = listOf(0 to stringResource(R.string.emulation_menu_resolution_vulkan_only)),
-                enabled = false,
-                onSelected = {}
-            )
         }
         if (LiveGraphicsSettings.Option.SCREEN_FILTER in live) {
             MenuChipRow(
@@ -776,13 +756,6 @@ private fun DisplayTab(config: VitaCoreConfig, callbacks: EmulationMenuCallbacks
                     1 to stringResource(R.string.settings_filter_nearest)
                 ),
                 onSelected = { callbacks.onScreenFilter(if (it == 1) "Nearest" else "Bilinear") }
-            )
-        }
-        if (LiveGraphicsSettings.Option.V_SYNC in live) {
-            MenuToggleRow(
-                label = stringResource(R.string.settings_vsync),
-                checked = config.vSync,
-                onCheckedChange = callbacks.onVsync
             )
         }
         MenuToggleRow(
@@ -857,8 +830,7 @@ private fun SaveStatesTab(
         Surface(modifier = Modifier.fillMaxWidth().clip(neonShape(16.dp)).clickable {
                 // Empty slot: save right away (same path as the Save button). Filled slot: never overwrite or
                 // load implicitly, just move focus to the always-visible action bar.
-                if (saveStates.vulkanOnly) Unit
-                else if (!hasState) callbacks.onSaveStateSave(selected)
+                if (!hasState) callbacks.onSaveStateSave(selected)
                 else runCatching { saveActionFocus.requestFocus() }
             }, shape = neonShape(16.dp), color = palette.panelSoft,
             border = runtimeMenuBorder(RuntimeMenuSurfaceRole.SaveSummary, MaterialTheme.colorScheme)) {
@@ -880,7 +852,7 @@ private fun SaveStatesTab(
                 )
             }
             SaveStatePreview(slot = slot, contentDescription = saveStateSlotLabel(selected))
-            Text(text = if (saveStates.vulkanOnly) stringResource(R.string.emulation_savestate_vulkan_only) else statusText,
+            Text(text = statusText,
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textSecondary, modifier = Modifier.fillMaxWidth())
             }
@@ -911,7 +883,7 @@ private fun SaveStateActionBar(
         SaveStateActionButton(
             icon = Icons.Rounded.Save,
             contentDescription = stringResource(R.string.emulation_savestate_save_action),
-            enabled = !busy && !saveStates.vulkanOnly,
+            enabled = !busy,
             showProgress = saveStates.busy && saveStates.busySaving,
             onClick = { callbacks.onSaveStateSave(selected) },
             modifier = Modifier.weight(1f).focusRequester(saveActionFocus)
@@ -919,7 +891,7 @@ private fun SaveStateActionBar(
         SaveStateActionButton(
             icon = Icons.Rounded.Restore,
             contentDescription = stringResource(R.string.emulation_savestate_load_action),
-            enabled = hasState && selectedSlot?.unsupported != true && !busy && !saveStates.vulkanOnly,
+            enabled = hasState && selectedSlot?.unsupported != true && !busy,
             showProgress = saveStates.busy && !saveStates.busySaving,
             onClick = { callbacks.onSaveStateLoad(selected) },
             modifier = Modifier.weight(1f)
@@ -1745,9 +1717,6 @@ data class EmulationMenuCallbacks(
     val onOverlayScale: (Float) -> Unit,
     val onOverlayOpacity: (Int) -> Unit,
     val onAudioVolume: (Int) -> Unit,
-    val onInfoBar: (Boolean) -> Unit,
-    val onTouchpadCursor: (Boolean) -> Unit,
-    val onVsync: (Boolean) -> Unit,
     val onResolutionMultiplier: (Float) -> Unit = {},
     val onScreenFilter: (String) -> Unit = {},
     /** Largest resolution multiplier the running session can switch to; 0 hides the resolution row. */
@@ -1790,9 +1759,7 @@ data class SaveStateMenuState(
     val selectedSlot: Int = SaveStateRepository.QUICK_SLOT,
     val busy: Boolean = false,
     val busySaving: Boolean = false,
-    val canInteract: Boolean = true,
-    /** Save states are Vulkan-only: true when the running session uses another backend. */
-    val vulkanOnly: Boolean = false
+    val canInteract: Boolean = true
 )
 
 private enum class MenuBadge { Broken }

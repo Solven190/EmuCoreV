@@ -19,6 +19,14 @@ constexpr uint32_t gxm_program_source_magic = 0x53505847; // "GXPS"
 // per context W clamp / W buffer / line fill last pixel state, after the program sources (absent in older engine 20 saves)
 constexpr uint32_t gxm_context_mte_magic = 0x574D5847; // "GXMW"
 constexpr uint32_t gxm_context_mte_version = 1;
+// per context default uniform ring reservation state (libgxm 3.74: none / reserved / consumed / user buffer + reserved offset),
+// after the MTE extension (absent in older saves: the two "reserved" booleans stand for reserved-at-the-cursor / none)
+constexpr uint32_t gxm_context_reservation_magic = 0x52584D47; // "GMXR"
+constexpr uint32_t gxm_context_reservation_version = 1;
+// owning shader patcher of every program (its cache key is rebuilt from the saved program fields), after the reservation
+// extension (absent in older saves: owners stay 0)
+constexpr uint32_t gxm_program_owner_magic = 0x4F505847; // "GXPO"
+constexpr uint32_t gxm_program_owner_version = 1;
 constexpr uint32_t gxm_program_source_version = 1;
 constexpr uint32_t max_gxm_program_source_size = 16u * 1024u * 1024u;
 constexpr uint64_t max_gxm_program_source_total = 32ull * 1024u * 1024u;
@@ -99,8 +107,15 @@ bool parse_gxm_state(const std::vector<uint8_t> &data, GxmSnapshot &output, std:
         context.command_allocator_size = reader.u32();
         context.alloc_space_start = reader.u32();
         context.pending_first = reader.u32(); context.pending_last = reader.u32();
-        context.was_vert_default_uniform_reserved = reader.boolean();
-        context.was_frag_default_uniform_reserved = reader.boolean();
+        // the old booleans: reserved at the ring cursor (the old reserve did not move it either), or none
+        if (reader.boolean()) {
+            context.vertex_reservation.state = gxm::ReservationState::reserved;
+            context.vertex_reservation.reserved_offset = static_cast<uint32_t>((context.state.vertex_ring_buffer_used + 3) & ~size_t(3));
+        }
+        if (reader.boolean()) {
+            context.fragment_reservation.state = gxm::ReservationState::reserved;
+            context.fragment_reservation.reserved_offset = static_cast<uint32_t>((context.state.fragment_ring_buffer_used + 3) & ~size_t(3));
+        }
         for (auto &program_type : context.yuv_profile)
             for (uint8_t &profile : program_type) {
                 profile = reader.u8();
@@ -405,6 +420,50 @@ bool parse_gxm_state(const std::vector<uint8_t> &data, GxmSnapshot &output, std:
             }
             context.hw = hw;
         }
+    }
+
+    if (reader.remaining()) {
+        const uint32_t magic = reader.u32();
+        const uint32_t version = reader.u32();
+        const uint32_t count = reader.u32();
+        if (!reader.ok() || magic != gxm_context_reservation_magic || version != gxm_context_reservation_version || count != contexts.size()) {
+            error = "invalid GXM context reservation extension";
+            return false;
+        }
+        for (gxm::ContextSnapshot &context : contexts) {
+            for (gxm::DefaultUniformReservation *reservation : { &context.vertex_reservation, &context.fragment_reservation }) {
+                const uint8_t state = reader.u8();
+                reservation->reserved_offset = reader.u32();
+                if (!reader.ok() || state > static_cast<uint8_t>(gxm::ReservationState::user_buffer)) {
+                    error = "invalid GXM context reservation state";
+                    return false;
+                }
+                reservation->state = static_cast<gxm::ReservationState>(state);
+            }
+        }
+    }
+
+    if (reader.remaining()) {
+        const uint32_t magic = reader.u32();
+        const uint32_t version = reader.u32();
+        const uint32_t fragment_count = reader.u32();
+        const uint32_t vertex_count = reader.u32();
+        if (!reader.ok() || magic != gxm_program_owner_magic || version != gxm_program_owner_version
+            || fragment_count != fragment_programs.size() || vertex_count != vertex_programs.size()) {
+            error = "invalid GXM program owner extension";
+            return false;
+        }
+        std::set<Address> patcher_addresses;
+        for (const gxm::ShaderPatcherSnapshot &patcher : shader_patchers)
+            patcher_addresses.insert(patcher.address);
+        const auto read_owner = [&](Address &owner) {
+            owner = reader.u32();
+            return reader.ok() && (owner == 0 || patcher_addresses.count(owner));
+        };
+        for (gxm::FragmentProgramSnapshot &program : fragment_programs)
+            if (!read_owner(program.patcher)) { error = "invalid GXM fragment program owner"; return false; }
+        for (gxm::VertexProgramSnapshot &program : vertex_programs)
+            if (!read_owner(program.patcher)) { error = "invalid GXM vertex program owner"; return false; }
     }
 
     if (malformed_bool || !reader.ok() || reader.remaining() != 0) {
@@ -928,8 +987,8 @@ bool encode_gxm_state(const GxmSnapshot &snapshot, BufferWriter &buffer, std::st
         buffer.u32(context.alloc_space_start);
         buffer.u32(context.pending_first);
         buffer.u32(context.pending_last);
-        buffer.boolean(context.was_vert_default_uniform_reserved);
-        buffer.boolean(context.was_frag_default_uniform_reserved);
+        buffer.boolean(context.vertex_reservation.state == gxm::ReservationState::reserved);
+        buffer.boolean(context.fragment_reservation.state == gxm::ReservationState::reserved);
         for (const auto &program_type : context.yuv_profile)
             for (const uint8_t profile : program_type)
                 buffer.u8(profile);
@@ -1092,6 +1151,24 @@ bool encode_gxm_state(const GxmSnapshot &snapshot, BufferWriter &buffer, std::st
         buffer.u32(context.hw.front_line_fill_last_pixel);
         buffer.u32(context.hw.back_line_fill_last_pixel);
     }
+
+    buffer.u32(gxm_context_reservation_magic);
+    buffer.u32(gxm_context_reservation_version);
+    buffer.u32(static_cast<uint32_t>(snapshot.contexts.size()));
+    for (const gxm::ContextSnapshot &context : snapshot.contexts)
+        for (const gxm::DefaultUniformReservation *reservation : { &context.vertex_reservation, &context.fragment_reservation }) {
+            buffer.u8(static_cast<uint8_t>(reservation->state));
+            buffer.u32(reservation->reserved_offset);
+        }
+
+    buffer.u32(gxm_program_owner_magic);
+    buffer.u32(gxm_program_owner_version);
+    buffer.u32(static_cast<uint32_t>(snapshot.fragment_programs.size()));
+    buffer.u32(static_cast<uint32_t>(snapshot.vertex_programs.size()));
+    for (const gxm::FragmentProgramSnapshot &program : snapshot.fragment_programs)
+        buffer.u32(program.patcher);
+    for (const gxm::VertexProgramSnapshot &program : snapshot.vertex_programs)
+        buffer.u32(program.patcher);
     return true;
 }
 

@@ -20,7 +20,6 @@
 #include <features/state.h>
 #include <renderer/commands.h>
 #include <renderer/frame_host.h>
-#include <renderer/pause_overlay_policy.h>
 #include <renderer/performance_stats.h>
 #include <renderer/snapshot_gate.h>
 #include <renderer/finish.h>
@@ -83,13 +82,10 @@ struct State {
     FrameHost *frame = nullptr;
     KernelState *kernel = nullptr;
 
-    Backend current_backend;
     FeatureState features;
     float res_multiplier;
     // see CurrentConfig::msaa_samples_override
     int msaa_samples_override = 0;
-    // OpenGL with a non-integer resolution multiplier cannot sync surfaces (scene.cpp); never a user setting
-    bool disable_surface_sync = false;
     bool stretch_the_display_area;
     bool fullscreen = false;
 
@@ -179,7 +175,7 @@ struct State {
     std::vector<ShadersHash> precompile_queue;
     bool precompile_requested = false;
     std::atomic<bool> precompile_complete{ false };
-    int precompile_progress = 0;
+    std::atomic<int> precompile_progress{ 0 }; // written by the render thread, read by a save-state load waiting for the launch precompile
     int precompile_total = 0;
     std::string precompile_bg_path;
 
@@ -199,8 +195,6 @@ struct State {
     std::chrono::steady_clock::time_point m_shaders_compiled_time{};
 
     std::atomic<bool> paused{ false };
-    // The controls editor overlays the Android UI while the game stays paused.
-    std::atomic<bool> show_pause_overlay{ true };
     // Android presents its own pause menu; keep the game frame unobscured.
     std::atomic<bool> android_menu_paused{ false };
     std::atomic<bool> shell_suspended{ false };

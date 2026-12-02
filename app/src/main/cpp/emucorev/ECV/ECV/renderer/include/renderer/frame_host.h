@@ -22,7 +22,7 @@
 #include <variant>
 #include <vector>
 
-typedef struct SDL_Window SDL_Window;
+#include <memory>
 
 namespace renderer {
 struct Win32DisplayHandle {
@@ -45,7 +45,8 @@ struct WaylandDisplayHandle {
 };
 
 struct AndroidDisplayHandle {
-    SDL_Window *window = nullptr;
+    // The ANativeWindow of the shell's surface, kept alive by this reference (null: there is no surface).
+    std::shared_ptr<void> window;
 };
 
 using DisplayHandle = std::variant<std::monostate,
@@ -63,28 +64,6 @@ public:
     virtual int drawable_width() const = 0;
     virtual int drawable_height() const = 0;
     virtual std::vector<std::string> font_dirs() const = 0;
-
-    virtual void *get_proc_address(const char *name) const {
-        return nullptr;
-    }
-
-    virtual unsigned int default_fbo() const {
-        return 0;
-    }
-
-    virtual bool make_current() {
-        return false;
-    }
-
-    virtual void done_current() {
-    }
-
-    virtual void swap_buffers() {
-    }
-
-    virtual bool set_vsync(bool enabled) {
-        return false;
-    }
 
     virtual void prepare_for_render_thread() {
     }

@@ -136,6 +136,41 @@ class BundledImages(
     /** Uploads a host raster (shell application rows and headers). */
     fun uploadBitmap(id: Int, bitmap: Bitmap) = send(id, bitmap)
 
+    /** The text of the folder name field being edited (style 2b95f04f: 28 bold white), image [FOLDER_EDIT_TEXT_IMAGE]. */
+    fun uploadFolderEditText(text: String) {
+        val bitmap = rasterFolderEditText(text)
+        try { send(FOLDER_EDIT_TEXT_IMAGE, bitmap) } finally { bitmap.recycle() }
+    }
+
+    private fun rasterFolderEditText(label: String): Bitmap {
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 28f * 19f / 18f
+            typeface = shellTypeface(resources, "ltn4", bold = true)
+            setShadowLayer(1.5f, 0f, 1f, 0xB0000000.toInt())
+        }
+        val shown = ShellTextDirection.bidi(label)
+        val width = ceil(paint.measureText(shown)).toInt().coerceIn(1, 476)
+        val height = ceil(paint.descent() - paint.ascent()).toInt()
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        // A long name is shown with its end (the caret side), the field is 500 wide with 12 px margins.
+        val text = if (paint.measureText(shown) > 476f) {
+            var start = 0
+            while (start < shown.length - 1 && paint.measureText(shown, start, shown.length) > 476f) start++
+            shown.substring(start)
+        } else shown
+        Canvas(bitmap).drawText(text, 0f, -paint.ascent(), paint)
+        return bitmap
+    }
+
+    /** Title images of one folder: [FOLDER_TITLE_IMAGE_BASE] + 2 * slot (under its bubble), + 1 (open view pill). */
+    fun uploadFolderTitle(slot: Int, title: String) {
+        val bubble = rasterHomeTitle(title)
+        try { send(FOLDER_TITLE_IMAGE_BASE + slot * 2, bubble) } finally { bubble.recycle() }
+        val pill = rasterFolderPillTitle(title)
+        try { send(FOLDER_TITLE_IMAGE_BASE + slot * 2 + 1, pill) } finally { pill.recycle() }
+    }
+
     private fun loadPngResource(id: Int, relativePath: String) {
         val bitmap = runCatching {
             File(resources, relativePath).inputStream().use { BitmapFactory.decodeStream(it) }
@@ -175,7 +210,9 @@ class BundledImages(
             // Quick menu (impose_plugin styles): button bg, close button + glow, check box + glow.
             "3d132ed4", "11c027f5", "f5b88e4a", "23f741a2", "ad721c77",
             // Busy indicator ball of the waiting dialog (applauncher busyindicator texture).
-            "ba195a37").forEach { id ->
+            "ba195a37",
+            // Folder name text_box (applauncher style 2b95f04f): plate and focus glow.
+            "35e0295d", "5cd8fdbb").forEach { id ->
             loadTexture(id.toLong(16).toInt(), "images/paf-common-resource/$id.png")
         }
         loadPngResource(STATUS_HOME_ICON, "images/applauncher_plugin/56aebd5f.png")
@@ -323,6 +360,7 @@ class BundledImages(
             FOLDER_PANEL_BG to "images/applauncher_plugin/d8cdfae1.png",
             FOLDER_ICON to "images/applauncher_plugin/e35fe13a.png",
             FOLDER_TITLE_PILL to "images/applauncher_plugin/f1455f7e.png",
+            FOLDER_RING to "images/applauncher_plugin/f9b2f483.png",
         ).forEach { (id, relPath) ->
             if (File(resources, relPath).isFile) loadPngResource(id, relPath)
         }
@@ -368,6 +406,18 @@ class BundledImages(
         }
     }
 
+    /** [relative] under [root] with '\' read as '/' and each component matched ignoring case when the exact name is absent. */
+    internal fun resolveVitaPath(root: File, relative: String): File {
+        var current = root
+        for (part in relative.replace('\\', '/').split('/')) {
+            if (part.isEmpty() || part == ".") continue
+            val exact = File(current, part)
+            current = if (exact.exists() || part == "..") exact
+            else current.listFiles()?.firstOrNull { it.name.equals(part, ignoreCase = true) } ?: exact
+        }
+        return current
+    }
+
     /**
      * Decodes one LiveArea on demand (opening a bubble), so a large library
      * never keeps every background image resident.
@@ -380,7 +430,9 @@ class BundledImages(
         val liveAreaRoot = entry.liveAreaRoot?.canonicalFile ?: return null
         val rootPrefix = liveAreaRoot.path + File.separator
         fun asset(relative: String): File {
-            val file = File(liveAreaRoot, relative).canonicalFile
+            // The Vita file system takes '\' as a separator and ignores case: templates name
+            // "gates\startup_german.PNG" for gates/startup_german.png (God of War Collection).
+            val file = resolveVitaPath(liveAreaRoot, relative).canonicalFile
             require(file.path.startsWith(rootPrefix) && file.isFile) {
                 "Invalid LiveArea asset path: $relative"
             }
@@ -666,6 +718,24 @@ class BundledImages(
      * 0x3156), alpha = C.a, times the text colour. PROVISIONAL: the offset uniform is taken as one
      * texel down-positive (its value is set by code not traced).
      */
+    /**
+     * Title of the open folder's pill (applauncher template 30b02ef8, button style f5920bcf: label
+     * font 28.4, colour 0.9 grey applied by the shell): the text alone, sized to its line box.
+     */
+    private fun rasterFolderPillTitle(label: String): Bitmap {
+        val text = ShellTextDirection.bidi(label)
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 28.4f * 19f / 18f
+            typeface = homeTitleTypeface
+        }
+        val width = ceil(paint.measureText(text)).toInt().coerceIn(1, 760)
+        val height = ceil(paint.descent() - paint.ascent()).toInt()
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).drawText(text, 0f, -paint.ascent(), paint)
+        return bitmap
+    }
+
     fun rasterOptionLabel(label: String): Bitmap {
         val text = ShellTextDirection.bidi(label)
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -727,6 +797,8 @@ class BundledImages(
         homeOptionLabels[FOLDER_LABEL_IMAGE]?.let { text ->
             val folderTitle = rasterHomeTitle(text)
             try { send(FOLDER_LABEL_IMAGE, folderTitle) } finally { folderTitle.recycle() }
+            val pillTitle = rasterFolderPillTitle(text)
+            try { send(FOLDER_PILL_TITLE_IMAGE, pillTitle) } finally { pillTitle.recycle() }
         }
 
         // Title options (shell.cpp edit_*_label_id): localized firmware strings in the popup list
@@ -1142,10 +1214,14 @@ class BundledImages(
         const val FOLDER_PANEL_BG = 0xd8cdfae1.toInt()
         const val FOLDER_ICON = 0xe35fe13a.toInt()
         const val FOLDER_TITLE_PILL = 0xf1455f7e.toInt()
+        const val FOLDER_RING = 0xf9b2f483.toInt()
         const val LIVEAREA_GATE_GLOW_IMAGE = 0xd5dd35e7.toInt()
         const val LIVEAREA_START_CONTROL_IMAGE = 0x1e6a33de
         const val HOME_CHIP_IMAGE_BASE = 40000
         const val FOLDER_LABEL_IMAGE = 45000
+        const val FOLDER_PILL_TITLE_IMAGE = 45012
+        const val FOLDER_TITLE_IMAGE_BASE = 48000
+        const val FOLDER_EDIT_TEXT_IMAGE = 45013
         const val EDIT_CREATE_FOLDER_LABEL = 45001
         const val EDIT_DELETE_LABEL = 45004
         const val EDIT_UPDATE_HISTORY_LABEL = 45005

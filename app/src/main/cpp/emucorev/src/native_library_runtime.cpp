@@ -1,6 +1,7 @@
 // Native firmware library runtime, isolated from normal game sessions.
 #include <jni.h>
-#include <android_state.h>
+#include <util/android_jni.h>
+#include <session/session.h>
 #include <app/session_controller.h>
 #include <app/functions.h>
 #include <config/state.h>
@@ -15,7 +16,6 @@
 #include <kernel/state.h>
 #include <mem/functions.h>
 #include <renderer/state.h>
-#include <SDL3/SDL_system.h>
 #include <atomic>
 #include <cstring>
 #include <string_view>
@@ -130,7 +130,7 @@ int activate_native_library_app(int app_id) {
 }
 void request_native_library_catalog_import() { shell_catalog_requested.store(true); }
 bool configure_native_library(const std::string &path, const std::string &probe) {
-    const auto *session = get_app_session_controller();
+    const auto *session = ecv::session().controller();
     if (!session || session->has_active_session()) return false;
 #ifdef NDEBUG
     if (!probe.empty()) return false;
@@ -148,7 +148,7 @@ bool configure_native_library(const std::string &path, const std::string &probe)
 }
 
 void poll_native_library_catalog(EmuEnvState &emuenv, ThreadState &thread) {
-    const auto *session = get_app_session_controller();
+    const auto *session = ecv::session().controller();
     if (!session || !session->is_running()) return;
     if (emuenv.io.app_path != "__VITA_NATIVE_LIBRARY__")
         return;
@@ -172,8 +172,8 @@ void poll_native_library_catalog(EmuEnvState &emuenv, ThreadState &thread) {
         ecv::oracle::on_native_library_poll(emuenv, thread);
 #endif
     if (!shell_catalog_requested.load()) return;
-    auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
-    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    auto *env = static_cast<JNIEnv *>(ecv::android_jni::env());
+    auto activity = static_cast<jobject>(ecv::android_jni::context());
     if (!env || !activity) return;
     const auto cls = env->GetObjectClass(activity);
     const auto ready = cls ? env->GetMethodID(cls, "onNativeLibraryCatalogReady", "()Z") : nullptr;
@@ -231,8 +231,8 @@ int dispatch_native_library_game_launch(EmuEnvState &emuenv, const char *path) {
     const auto id = requested.substr(prefix.size(), requested.size() - prefix.size() - suffix.size());
     if (id.size() > 64 || id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") != std::string_view::npos)
         return not_found;
-    auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
-    auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    auto *env = static_cast<JNIEnv *>(ecv::android_jni::env());
+    auto activity = static_cast<jobject>(ecv::android_jni::context());
     if (!env || !activity) return not_found;
     const auto cls = env->GetObjectClass(activity);
     const auto method = cls ? env->GetMethodID(cls, "onNativeLibraryLaunchRequested", "(Ljava/lang/String;)Z") : nullptr;
@@ -307,7 +307,6 @@ bool prepare_native_library(EmuEnvState &emuenv) {
     emuenv.cfg.current_config.export_textures = false;
     emuenv.cfg.current_config.import_textures = false;
     emuenv.cfg.current_config.log_active_shaders = false;
-    emuenv.cfg.current_config.color_surface_debug = false;
     emuenv.cfg.current_config.validation_layer = false;
     // PAF's shared-frame composition spans two display ticks. Keep its
     // animation tick in wall time while presenting at the host's 60/120 Hz.
@@ -331,7 +330,6 @@ bool prepare_native_library(EmuEnvState &emuenv) {
         emuenv.cfg.current_config.export_as_png = true;
     }
 #endif
-    emuenv.cfg.current_config.modules_mode = ModulesMode::AUTO_MANUAL;
     emuenv.cfg.current_config.lle_modules.emplace_back("libpaf");
     emuenv.cfg.current_config.lle_modules.emplace_back("libnet");
     for (const auto *name : { "sqlite", "bXCe", "ini_file_processor", "common_gui_dialog", "dbutil", "activity_db" })
@@ -357,7 +355,6 @@ bool prepare_native_trophies(EmuEnvState &emuenv) {
 #endif
     app::set_current_config(emuenv, "");
     auto &config = emuenv.cfg.current_config;
-    config.modules_mode = ModulesMode::AUTO_MANUAL;
     for (const auto *module : {"libpaf", "libnet", "sqlite", "bXCe", "ini_file_processor", "common_gui_dialog", "dbutil", "activity_db", "np_utility", "np_common", "np_activity", "np_trophy"})
         config.lle_modules.emplace_back(module);
     config.resolution_multiplier = 2.0f;

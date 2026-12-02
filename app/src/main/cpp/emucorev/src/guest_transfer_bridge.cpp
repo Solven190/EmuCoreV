@@ -22,15 +22,15 @@
 //  - the package promoter reports installs (guestInstallState) so the app's UIs show and register them;
 //  - the shell's background downloader (SceDownload) queues packages with the host downloader, which
 //    installs them when they complete (guestBackgroundDownload).
-// The activity methods are called from guest threads; SDL attaches them to the VM.
+// The activity methods are called from guest threads; the VM attaches them on first use.
 
 #include <http/client.h>
+#include <util/android_jni.h>
 #include <modules/background_download.h>
 #include <net/host_network.h>
 #include <packages/promote.h>
 #include <util/log.h>
 
-#include <SDL3/SDL_system.h>
 #include <jni.h>
 
 #include <mutex>
@@ -55,7 +55,7 @@ std::string to_string(JNIEnv *env, jstring value) {
 // Runs `fn(env, activity, method)` for an activity method; false when the activity/method is missing or threw.
 template <typename Fn>
 bool with_activity_method(const char *name, const char *signature, Fn &&fn) {
-    auto *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+    auto *env = static_cast<JNIEnv *>(ecv::android_jni::env());
     if (!env)
         return false;
     jobject activity = nullptr;

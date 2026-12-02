@@ -486,15 +486,10 @@ private fun GraphicsProfileSection(
     onDriverOverrideSelected: (String?) -> Unit
 ) {
     SectionCard(title = stringResource(R.string.settings_tab_graphics)) {
-        ChoiceRow(stringResource(R.string.settings_core_renderer_label), stringResource(R.string.settings_help_renderer), config.backendRenderer, listOf("Vulkan", "OpenGL"), { onUpdate { it.copy(backendRenderer = defaults.backendRenderer) } }) {
-            onUpdate { cfg -> cfg.copy(backendRenderer = it) }
-        }
-        ToggleRow(stringResource(R.string.settings_use_angle), config.useAngle, stringResource(R.string.settings_help_use_angle), { onUpdate { it.copy(useAngle = defaults.useAngle) } }, enabled = config.backendRenderer == "OpenGL") { onUpdate { cfg -> cfg.copy(useAngle = it) } }
         GpuDriverChoiceRow(
             device = device,
             globalDriverName = defaults.customDriverName,
             customDriverOverride = customDriverOverride,
-            backendRenderer = config.backendRenderer,
             installedGpuDrivers = installedGpuDrivers,
             onOpenGpuDriverManager = onOpenGpuDriverManager,
             onReset = { onDriverOverrideSelected(null) }
@@ -539,7 +534,6 @@ private fun GraphicsProfileSection(
             val limit = FrameLimit.supportedValues.getOrElse(selectedIndex) { FrameLimit.UNLIMITED }
             onUpdate { cfg -> cfg.copy(frameLimit = limit) }
         }
-        ToggleRow(stringResource(R.string.settings_core_texture_cache), config.textureCache, stringResource(R.string.settings_help_texture_cache), { onUpdate { it.copy(textureCache = defaults.textureCache) } }, enabled = config.backendRenderer == "OpenGL") { onUpdate { cfg -> cfg.copy(textureCache = it) } }
         ToggleRow(stringResource(R.string.settings_core_async_pipeline), config.asyncPipelineCompilation, stringResource(R.string.settings_help_async_pipeline), { onUpdate { it.copy(asyncPipelineCompilation = defaults.asyncPipelineCompilation) } }) { onUpdate { cfg -> cfg.copy(asyncPipelineCompilation = it) } }
         ToggleRow(stringResource(R.string.settings_shader_cache), config.shaderCache, stringResource(R.string.settings_help_shader_cache), { onUpdate { it.copy(shaderCache = defaults.shaderCache) } }) { onUpdate { cfg -> cfg.copy(shaderCache = it) } }
         ToggleRow(stringResource(R.string.settings_core_shader_compilation_notice), config.showCompileShaders, stringResource(R.string.settings_help_shader_compilation_notice), { onUpdate { it.copy(showCompileShaders = defaults.showCompileShaders) } }) { onUpdate { cfg -> cfg.copy(showCompileShaders = it) } }
@@ -547,7 +541,6 @@ private fun GraphicsProfileSection(
     RetroArchShaderFeaturePanel(
         context = RetroArchShaderUiContext.PER_GAME,
         titleId = titleId,
-        vulkanRenderer = config.backendRenderer.equals("Vulkan", ignoreCase = true)
     )
 }
 
@@ -556,13 +549,12 @@ private fun GpuDriverChoiceRow(
     device: DeviceGpuSnapshot,
     globalDriverName: String,
     customDriverOverride: String?,
-    backendRenderer: String,
     installedGpuDrivers: List<InstalledGpuDriver>,
     onOpenGpuDriverManager: () -> Unit,
     onReset: () -> Unit
 ) {
     val selection = GpuDriverCompatibility.resolveSelection(globalDriverName, customDriverOverride, device, installedGpuDrivers)
-    val (selectionTitle, selectionDetail) = gpuDriverSelectionSummary(selection, backendRenderer, true)
+    val (selectionTitle, selectionDetail) = gpuDriverSelectionSummary(selection, true)
     val status = if (selectionDetail.isEmpty()) selectionTitle else selectionTitle + "\n" + selectionDetail
 
     SettingContainer(
@@ -619,12 +611,8 @@ private fun PerformanceProfileSection(
     onUpdate: ((VitaCoreConfig) -> VitaCoreConfig) -> Unit
 ) {
     SectionCard(title = stringResource(R.string.game_manager_system_performance)) {
-        ChoiceRow(stringResource(R.string.settings_modules_mode), stringResource(R.string.settings_help_modules_mode), config.modulesMode.toString(), listOf("0", "1", "2"), { onUpdate { it.copy(modulesMode = defaults.modulesMode) } }) {
-            onUpdate { cfg -> cfg.copy(modulesMode = it.toIntOrNull() ?: defaults.modulesMode) }
-        }
         ToggleRow(stringResource(R.string.settings_core_pstv_mode), config.pstvMode, stringResource(R.string.settings_help_pstv_mode), { onUpdate { it.copy(pstvMode = defaults.pstvMode) } }) { onUpdate { cfg -> cfg.copy(pstvMode = it) } }
         ToggleRow(stringResource(R.string.game_manager_psn_signed_in), config.psnSignedIn, stringResource(R.string.settings_help_psn_signed_in), { onUpdate { it.copy(psnSignedIn = defaults.psnSignedIn) } }) { onUpdate { cfg -> cfg.copy(psnSignedIn = it) } }
-        ToggleRow(stringResource(R.string.settings_show_info_bar), config.showInfoBar, stringResource(R.string.settings_help_show_info_bar), { onUpdate { it.copy(showInfoBar = defaults.showInfoBar) } }) { onUpdate { cfg -> cfg.copy(showInfoBar = it) } }
     }
 }
 
@@ -635,9 +623,6 @@ private fun AudioProfileSection(
     onUpdate: ((VitaCoreConfig) -> VitaCoreConfig) -> Unit
 ) {
     SectionCard(title = stringResource(R.string.settings_core_audio_title)) {
-        ChoiceRow(stringResource(R.string.settings_core_audio_backend_label), stringResource(R.string.settings_help_audio_backend), config.audioBackend, listOf("SDL", "Cubeb"), { onUpdate { it.copy(audioBackend = defaults.audioBackend) } }) {
-            onUpdate { cfg -> cfg.copy(audioBackend = it) }
-        }
         SliderRow(
             title = stringResource(R.string.settings_core_audio_volume_label),
             description = stringResource(R.string.settings_help_audio_volume),
@@ -685,7 +670,6 @@ private fun OverlayProfileSection(
     com.sbro.emucorev.ui.settings.PerformanceStatsSettingsSection(extraRowPadding = 0.dp, gameManagerStyle = true, titleId = titleId)
     SectionCard(title = stringResource(R.string.settings_tab_overlay)) {
         ToggleRow(stringResource(R.string.settings_core_gamepad_overlay), config.enableGamepadOverlay, stringResource(R.string.settings_help_gamepad_overlay), { onUpdate { it.copy(enableGamepadOverlay = defaults.enableGamepadOverlay) } }) { onUpdate { cfg -> cfg.copy(enableGamepadOverlay = it) } }
-        ToggleRow(stringResource(R.string.settings_core_touchpad_cursor), config.showTouchpadCursor, stringResource(R.string.settings_help_touchpad_cursor), { onUpdate { it.copy(showTouchpadCursor = defaults.showTouchpadCursor) } }) { onUpdate { cfg -> cfg.copy(showTouchpadCursor = it) } }
         SliderRow(
             title = stringResource(R.string.settings_core_overlay_scale_label),
             description = stringResource(R.string.settings_help_overlay_scale),

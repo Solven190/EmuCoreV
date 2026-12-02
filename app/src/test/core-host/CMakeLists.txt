@@ -23,6 +23,7 @@ add_executable(core_host_tests
     video_snapshot_tests.cpp
     avc_picture_tests.cpp
     guest_atomics_tests.cpp
+    evf_setter_history_tests.cpp
     clib_chk_tests.cpp
     rwlock_policy_tests.cpp
     async_io_tests.cpp
@@ -34,6 +35,8 @@ add_executable(core_host_tests
     ngs_dsp_tests.cpp
     ngs_effects_tests.cpp
     ngs_scheduler_tests.cpp
+    ngs_float_resampler_tests.cpp
+    gpu_event_tests.cpp
     hle_stub_batch3_tests.cpp
     hle_stub_batch4_tests.cpp
     hle_stub_wave1_tests.cpp
@@ -45,6 +48,7 @@ add_executable(core_host_tests
     texture_policy_tests.cpp
     texture_memory_tests.cpp
     camera_mic_tests.cpp
+    camera_pipeline_tests.cpp
     shader_cache_file_tests.cpp
     pipeline_prewarm_tests.cpp
     session_lifecycle_tests.cpp
@@ -53,9 +57,14 @@ add_executable(core_host_tests
     guest_scheduler_tests.cpp
     netctl_model_tests.cpp
     http_protocol_tests.cpp
-    ring_reuse_tests.cpp)
+    ring_reuse_tests.cpp
+    default_uniform_reservation_tests.cpp
+    vertex_pull_tests.cpp
+    pkg_staging_tests.cpp
+    arena_pins_tests.cpp
+    command_alloc_tests.cpp)
 # xxhash.c is compiled in; shader_cache_file.h only needs its declarations
-target_sources(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash/xxhash.c")
+target_sources(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash/xxhash.c" "${CORE_ROOT}/ngs/src/float_resampler.cpp")
 target_include_directories(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash")
 # profile_overrides.h (per-game profile field table) needs pugixml
 target_sources(core_host_tests PRIVATE "${ECV_ROOT}/external/pugixml/src/pugixml.cpp")
@@ -139,9 +148,8 @@ set(SS_INCLUDES
     "${ECV_ROOT}/external/fmt/include" "${ECV_ROOT}/external/spdlog/include"
     "${ECV_ROOT}/external/miniz" "${ECV_ROOT}/external/xxHash/cmake_unofficial/.."
     "${ECV_ROOT}/external/vita-toolchain/src" "${ECV_ROOT}/external/concurrentqueue"
-    "${ECV_ROOT}/external/sdl/include" "${ECV_ROOT}/external/pugixml/src"
+    "${ECV_ROOT}/external/pugixml/src"
     "${ECV_ROOT}/external/CppCommon" "${ECV_ROOT}/external/stb"
-    "${ECV_ROOT}/external/glad/include"
     "${VK_HEADERS}"
     "${ECV_ROOT}/external/VulkanMemoryAllocator-Hpp/include"
     "${ECV_ROOT}/external/VulkanMemoryAllocator-Hpp/VulkanMemoryAllocator/include"
@@ -197,9 +205,54 @@ target_link_options(render_sync_host_tests PRIVATE -static -Wl,/force:unresolved
 # Buildout host tests: P7 colour format model, P8 visibility, P12 transfers, P15 rasteriser odds (header-only models).
 # Build and run with run-core-host-tests.ps1 -Target buildout_host_tests.
 add_executable(buildout_host_tests EXCLUDE_FROM_ALL
-    colour_format_tests.cpp visibility_model_tests.cpp raster_model_tests.cpp transfer_model_tests.cpp buffer_store_model_tests.cpp "${CORE_ROOT}/vkutil/src/vkutil.cpp")
+    colour_format_tests.cpp visibility_model_tests.cpp raster_model_tests.cpp transfer_model_tests.cpp buffer_store_model_tests.cpp pipeline_fast_key_tests.cpp "${CORE_ROOT}/vkutil/src/vkutil.cpp")
 target_include_directories(buildout_host_tests PRIVATE ${SS_INCLUDES})
 target_compile_definitions(buildout_host_tests PRIVATE ${SS_DEFINES})
 set_target_properties(buildout_host_tests PROPERTIES CXX_STANDARD 23)
 target_link_libraries(buildout_host_tests PRIVATE gtest_host boost_fs_host ss_third_party_host)
 target_link_options(buildout_host_tests PRIVATE -static -Wl,/force:unresolved)
+
+# CPU vs GPU parity of the texture decode compute shaders (PVRTC, ...) on a software Vulkan driver (skips without one, ECV_LVP_DIR).
+# Build and run with run-core-host-tests.ps1 -Target tex_decode_host_tests.
+add_executable(tex_decode_host_tests EXCLUDE_FROM_ALL
+    tex_decode_parity_tests.cpp tex_decode_reference/pvrt-dec.cpp "${CORE_ROOT}/renderer/src/texture/bc_decode.cpp")
+target_include_directories(tex_decode_host_tests PRIVATE "${VK_HEADERS}" "${CORE_ROOT}/renderer/include"
+    "${CORE_ROOT}/renderer/src/vulkan/tex_decode_shaders" tex_decode_reference)
+set_target_properties(tex_decode_host_tests PROPERTIES CXX_STANDARD 23)
+target_compile_definitions(tex_decode_host_tests PRIVATE TEX_DECODE_CALLS="${CMAKE_CURRENT_SOURCE_DIR}/data/tex_decode_recorded_calls.txt")
+target_link_libraries(tex_decode_host_tests PRIVATE gtest_host)
+target_link_options(tex_decode_host_tests PRIVATE -static)
+
+# NGS processing-path benchmark: the real scheduler, modules and PCM/ADPCM decoder on the host, with a stand-in for
+# libswresample (S16 -> float only). Compares the mixed output with a recorded reference (--record / --check) and times the update.
+# Build and run with run-core-host-tests.ps1 -Target ngs_bench_host (not part of "all").
+set(NGS_SRC "${CORE_ROOT}/ngs/src")
+file(GLOB NGS_SOURCES "${NGS_SRC}/*.cpp" "${NGS_SRC}/modules/*.cpp")
+# The rate converter's kernels use fused multiply-adds (as the AArch64 build of libswresample does): with the hardware
+# instruction the host benchmark times them realistically, so that one file is built with -mfma.
+list(FILTER NGS_SOURCES EXCLUDE REGEX "float_resampler\.cpp$")
+add_library(float_resampler_fma OBJECT "${NGS_SRC}/float_resampler.cpp")
+target_include_directories(float_resampler_fma PRIVATE "${CORE_ROOT}/ngs/include")
+target_compile_options(float_resampler_fma PRIVATE -mfma)
+set_target_properties(float_resampler_fma PROPERTIES EXCLUDE_FROM_ALL TRUE)
+add_executable(ngs_bench_host EXCLUDE_FROM_ALL
+    ngs_bench/ngs_bench.cpp ngs_bench/swr_stand_in.cpp ngs_bench/mem_stand_in.cpp ngs_bench/decoder_stand_in.cpp
+    $<TARGET_OBJECTS:float_resampler_fma>
+    ${NGS_SOURCES}
+    "${CORE_ROOT}/codec/src/pcm.cpp" "${CORE_ROOT}/codec/src/atrac9.cpp" ${LIBATRAC9_SOURCES})
+target_include_directories(ngs_bench_host PRIVATE ${SS_INCLUDES} "${ECV_ROOT}/external/ffmpeg/include" "${LIBATRAC9_SRC}")
+target_compile_definitions(ngs_bench_host PRIVATE ${SS_DEFINES})
+target_compile_options(ngs_bench_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-include iterator>) # cpu/common.h relies on a transitive include the device build has
+set_target_properties(ngs_bench_host PROPERTIES CXX_STANDARD 23)
+target_link_libraries(ngs_bench_host PRIVATE ss_third_party_host boost_fs_host)
+target_link_options(ngs_bench_host PRIVATE -static -Wl,/force:unresolved)
+
+# NGS player PCM / HE-ADPCM decoder (codec/src/pcm.cpp) against a per-sample reference; libswresample is the benchmark's stand-in.
+# Build and run with run-core-host-tests.ps1 -Target ngs_pcm_host_tests.
+add_executable(ngs_pcm_host_tests EXCLUDE_FROM_ALL
+    ngs_pcm_decoder_tests.cpp ngs_bench/swr_stand_in.cpp ngs_bench/decoder_stand_in.cpp "${CORE_ROOT}/codec/src/pcm.cpp")
+target_include_directories(ngs_pcm_host_tests PRIVATE ${SS_INCLUDES} "${ECV_ROOT}/external/ffmpeg/include")
+target_compile_definitions(ngs_pcm_host_tests PRIVATE ${SS_DEFINES})
+set_target_properties(ngs_pcm_host_tests PROPERTIES CXX_STANDARD 23)
+target_link_libraries(ngs_pcm_host_tests PRIVATE gtest_host ss_third_party_host boost_fs_host)
+target_link_options(ngs_pcm_host_tests PRIVATE -static)

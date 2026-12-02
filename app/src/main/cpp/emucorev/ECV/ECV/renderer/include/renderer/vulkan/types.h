@@ -29,6 +29,7 @@
 #include <shader/uniform_block.h>
 #include <renderer/vulkan/frame_command_buffer_cursor.h>
 #include <renderer/vulkan/texture_memory.h>
+#include <renderer/vulkan/tex_decode.h>
 #include <renderer/vulkan/yuv_convert.h>
 #include <renderer/vulkan/vertex_stream.h>
 #include <atomic>
@@ -66,6 +67,8 @@ struct TextureCacheEntry {
     bool is_cube;
     uint16_t mip_count;
     uint32_t memory_needed;
+    // staging bytes of one upload of the whole texture: memory_needed plus the guest bytes the GPU decode stages next to the pixels
+    uint32_t staging_needed = 0;
     // bytes of the image allocation (VMA), counted against the texture budget (texture_memory.h); 0 = no image
     uint64_t resident_bytes = 0;
     // GPU side of a YUV texture (null for every other texture)
@@ -135,6 +138,8 @@ struct VKTextureCache : public TextureCache {
 
     // YUV textures are converted on the GPU when the device allows it (see yuv_convert.h)
     YuvConverter yuv_converter;
+    // PVRTC (and other guest texture formats) are decoded by compute shaders into the staging buffer (see tex_decode.h)
+    TexDecoder tex_decoder;
 
     VKTextureCache(VKState &state);
     // get an available staging buffer, wait for one if all are busy
@@ -148,6 +153,12 @@ struct VKTextureCache : public TextureCache {
     bool supports_partial_upload() const override { return true; }
     bool gpu_may_write_guest_range(uint32_t begin, uint32_t end) const override;
     bool upload_yuv_gpu(const SceGxmTexture &texture, SceGxmTextureBaseFormat base_format, const uint8_t *src, uint32_t width, uint32_t height, uint32_t stride_pixels, uint32_t layout_width, uint32_t layout_height) override;
+    bool upload_pvrtc_gpu(SceGxmTextureBaseFormat base_format, const uint8_t *src, uint32_t stored_bytes, uint32_t width, uint32_t memory_height,
+        uint32_t image_width, uint32_t upload_height, uint32_t mip_index, int face) override;
+    bool upload_bc_gpu(SceGxmTextureBaseFormat base_format, const uint8_t *src, uint32_t stored_bytes, uint32_t width, uint32_t memory_height,
+        uint32_t image_width, uint32_t upload_height, uint32_t mip_index, int face, bool swizzled, bool decode) override;
+    bool upload_gather_gpu(const uint8_t *src, uint32_t stored_bytes, const uint32_t *palette, uint32_t palette_bytes, uint32_t width, uint32_t memory_height,
+        uint32_t image_width, uint32_t upload_height, uint32_t mip_index, int face, uint32_t layout, uint32_t op, uint32_t texel_bytes) override;
     void configure_sampler(size_t index, const SceGxmTexture &texture, bool no_linear) override;
 
     bool format_supports_linear_filter(vk::Format format);
@@ -268,7 +279,8 @@ struct VisibilityBuffer {
 struct VisibilityResolve {
     Address address = 0;
     std::vector<visibility::Activation> activations;
-    vkutil::Buffer staging;
+    std::vector<uint32_t> assumed_visible; // skipped SET draws, see visibility::SceneQueries
+    vkutil::Buffer staging;                // not created when the scene has no query slot
 };
 
 struct VisibilityResolveRequest {
@@ -358,8 +370,8 @@ struct VKContext : public renderer::Context {
     vkutil::Image *shell_fetch_snapshot = nullptr;
 
     vkutil::HostRingBuffer vertex_stream_ring_buffer;
-    // repacked (realigned) vertex streams that are still intact in the ring, see vertex_stream.h
-    RealignedStreamCache realigned_stream_cache;
+    // device address of the vertex stream ring (0 until a stream that the vertex shader pulls is uploaded into it)
+    uint64_t vertex_stream_ring_address = 0;
     vkutil::HostRingBuffer index_stream_ring_buffer;
     vkutil::HostRingBuffer vertex_uniform_stream_ring_buffer;
     vkutil::HostRingBuffer fragment_uniform_stream_ring_buffer;
@@ -392,6 +404,8 @@ struct VKContext : public renderer::Context {
     std::map<Address, VisibilityBuffer> visibility_buffers;
     VisibilityBuffer *current_visibility_buffer = nullptr;
     int visibility_max_used_idx = -1;
+    // draws that reached activate_visibility: a draw that did not (it was skipped) reports its entries as visible (scene.cpp draw)
+    uint64_t visibility_activations_seen = 0;
     bool is_in_query = false;
     int current_query_idx = -1;
     // region clip INSIDE: the rectangles outside the region, one draw per rectangle (count 0 for the other modes)

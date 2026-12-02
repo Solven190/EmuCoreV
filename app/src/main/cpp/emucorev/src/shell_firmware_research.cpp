@@ -2,7 +2,7 @@
 #ifndef NDEBUG
 #include <jni.h>
 
-#include <android_state.h>
+#include <session/session.h>
 #include <app/session_controller.h>
 #include <app/functions.h>
 #include <config/state.h>
@@ -32,7 +32,6 @@
 #include <vector>
 #include <atomic>
 #include <renderer/state.h>
-#include <SDL3/SDL_system.h>
 
 namespace {
 
@@ -57,7 +56,7 @@ Java_com_sbro_emucorev_ShellFirmwareResearchTest_requestCatalogImport(JNIEnv *, 
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_sbro_emucorev_ShellFirmwareResearchTest_installShellProbes(JNIEnv *env, jobject, jintArray addresses) {
-    auto *emuenv = get_emuenv();
+    auto *emuenv = ecv::session().emuenv();
     if (!emuenv || emuenv->io.app_path != "__VITA_NATIVE_LIBRARY__") return;
     const auto count = env->GetArrayLength(addresses);
     if (count < 1 || count > 256) return;
@@ -91,7 +90,7 @@ Java_com_sbro_emucorev_ShellFirmwareResearchTest_decode(JNIEnv *env, jobject, jb
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_sbro_emucorev_ShellFirmwareResearchTest_verifyKernelCopy(JNIEnv *, jobject) {
-    if (const auto *session = get_app_session_controller(); session && session->has_active_session())
+    if (const auto *session = ecv::session().controller(); session && session->has_active_session())
         return JNI_FALSE;
     bool valid = false;
     {
@@ -122,7 +121,7 @@ Java_com_sbro_emucorev_ShellFirmwareResearchTest_verifyKernelCopy(JNIEnv *, jobj
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_sbro_emucorev_ShellFirmwareResearchTest_verifySystemThreads(JNIEnv *, jobject) {
-    if (const auto *session = get_app_session_controller(); session && session->has_active_session())
+    if (const auto *session = ecv::session().controller(); session && session->has_active_session())
         return JNI_FALSE;
     EmuEnvState emuenv;
     if (!init(emuenv.mem, false))
@@ -165,7 +164,7 @@ Java_com_sbro_emucorev_ShellFirmwareResearchTest_verifySystemThreads(JNIEnv *, j
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_sbro_emucorev_ShellFirmwareResearchTest_verifyPackageInfo(JNIEnv *env, jobject, jstring root) {
-    if (const auto *session = get_app_session_controller(); session && session->has_active_session())
+    if (const auto *session = ecv::session().controller(); session && session->has_active_session())
         return JNI_FALSE;
     EmuEnvState emuenv;
     emuenv.vita_fs_path = read_string(env, root);
@@ -200,7 +199,7 @@ Java_com_sbro_emucorev_ShellFirmwareResearchTest_verifyPackageInfo(JNIEnv *env, 
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_sbro_emucorev_ShellFirmwareResearchTest_installPackageFixture(JNIEnv *env, jobject, jstring pup, jstring root) {
-    if (const auto *session = get_app_session_controller(); session && session->has_active_session())
+    if (const auto *session = ecv::session().controller(); session && session->has_active_session())
         return env->NewStringUTF("");
     try {
         const fs::path target(read_string(env, root));
@@ -217,7 +216,7 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_sbro_emucorev_ShellFirmwareResearchTest_link(JNIEnv *env, jobject, jobjectArray inputs, jboolean trace) {
     // A fresh address space: do not borrow an active emulator. Optional tracing
     // stops at the first SVC; neither mode proves shell boot compatibility.
-    if (const auto *session = get_app_session_controller(); session && session->has_active_session())
+    if (const auto *session = ecv::session().controller(); session && session->has_active_session())
         return env->NewStringUTF("ERROR: stop the active emulator session before firmware research");
     MemState mem;
     if (!init(mem, false))

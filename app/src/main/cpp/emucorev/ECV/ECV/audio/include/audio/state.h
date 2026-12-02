@@ -38,10 +38,10 @@ struct AudioOutPort {
 
     // Producer state and PCM submission commit share this lock.
     std::mutex mutex;
-    // SDL invokes its callback with the stream lock held: wake subscribers must
-    // not take the producer mutex (producer calls SDL while holding it).
+    // The device callback holds no producer lock: wake subscribers must
+    // not take the producer mutex (the producer holds it while submitting).
     std::mutex output_wakers_mutex;
-    // wake(nonblocking): a nonblocking wake may be skipped when the waiter's state is busy; used from the SDL audio thread
+    // wake(nonblocking): a nonblocking wake may be skipped when the waiter's state is busy; used from the audio device thread
     // (holding the stream lock, mixing on a real-time deadline), which must never wait for a guest thread. The next device pull retries.
     std::map<int, std::function<void(bool nonblocking)>> output_wakers;
     void notify_output_ready(bool nonblocking = false) {
@@ -87,7 +87,7 @@ struct AudioInSlot {
     int freq = 0;
     // steady_clock microseconds at which the next grain is due (sceAudioInInput pacing); 0 = unset
     int64_t next_deadline_us = 0;
-    // SDL_AudioStream converting the shared capture (capture_freq mono) down to this port's rate; owned, may be null.
+    // MonoFeed converting the shared capture (capture_freq mono) down to this port's rate; owned, may be null.
     void *feed = nullptr;
 };
 
@@ -165,17 +165,15 @@ struct AudioState {
     int next_port_id = 1;
     AudioOutPortPtrs out_ports;
     AudioInPort in_port;
-    std::string audio_backend;
     // Written under `mutex` by set_global_volume; atomic because set_volume reads it lock-free.
     std::atomic<float> global_volume{ 1.0f };
     // sceAudioOutSetAlcMode / sceAudioOutSetEffectType selections; stored, not yet applied to output
     int alc_mode = 0;
     int effect_type = 0;
 
-    bool init(const std::string &adapter_name);
+    bool init();
     void deinit();
     void stop_all_ports();
-    void set_backend(const std::string &adapter_name);
     AudioOutPortPtr open_port(int nb_channels, int freq, int nb_sample);
     AudioOutPortPtr open_port_for_restore(int nb_channels, int freq, int nb_sample);
     void set_volume(AudioOutPort &out_port, float volume);

@@ -12,7 +12,6 @@
 #include <kernel/state.h>
 #include <kernel/sync_primitives.h>
 #include <renderer/gxm_types.h>
-#include <renderer/pause_overlay_policy.h>
 #include <io/functions.h>
 #include <io/io.h>
 #include <mem/state.h>
@@ -159,12 +158,6 @@ TEST(GuestDiagnosticMemory, null_page_and_protected_pages_fail_without_a_host_fa
     deinit_mem(memory);
 }
 
-TEST(PauseOverlayPolicy, EditorSuppressesOnlyBannerAndNormalPauseRestoresIt) {
-    EXPECT_FALSE(renderer::should_display_pause_overlay(false, true));
-    EXPECT_TRUE(renderer::should_display_pause_overlay(true, true));
-    EXPECT_FALSE(renderer::should_display_pause_overlay(true, false));
-}
-
 DECL_EXPORT(int, sceGxmColorSurfaceInit, SceGxmColorSurface *surface, SceGxmColorFormat colorFormat, SceGxmColorSurfaceType surfaceType, SceGxmColorSurfaceScaleMode scaleMode, SceGxmOutputRegisterSize outputRegisterSize, uint32_t width, uint32_t height, uint32_t strideInPixels, Ptr<void> data);
 DECL_EXPORT(void, sceGxmColorSurfaceGetClip, const SceGxmColorSurface *surface, uint32_t *xMin, uint32_t *yMin, uint32_t *xMax, uint32_t *yMax);
 DECL_EXPORT(void, sceGxmColorSurfaceSetClip, SceGxmColorSurface *surface, uint32_t xMin, uint32_t yMin, uint32_t xMax, uint32_t yMax);
@@ -221,8 +214,8 @@ TEST(GuestTouch, intercepted_input_returns_one_empty_sample_and_zero_count_is_sa
 
 TEST(GuestTouch, canceled_pointer_releases_only_its_contact_and_ignores_duplicate_cancel) {
     EmuEnvState env;
-    SDL_TouchFingerEvent finger{};
-    finger.type = SDL_EVENT_FINGER_DOWN;
+    hostio::TouchFingerEvent finger{};
+    finger.type = hostio::FINGER_DOWN;
     finger.fingerID = 11;
     handle_touch_event(env.touch, finger);
     finger.fingerID = 22;
@@ -230,7 +223,7 @@ TEST(GuestTouch, canceled_pointer_releases_only_its_contact_and_ignores_duplicat
     ASSERT_EQ(env.touch.finger_count, 2);
     const auto remaining_touch_id = env.touch.finger_buffer[1].touchID;
 
-    finger.type = SDL_EVENT_FINGER_CANCELED;
+    finger.type = hostio::FINGER_CANCELED;
     finger.fingerID = 11;
     handle_touch_event(env.touch, finger);
     ASSERT_EQ(env.touch.finger_count, 1);

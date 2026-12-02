@@ -61,13 +61,10 @@ struct Config {
      */
     struct CurrentConfig {
         bool cpu_opt = true;
-        int modules_mode = ModulesMode::AUTOMATIC;
         std::vector<std::string> lle_modules = {};
-        std::string audio_backend = "SDL";
         int audio_volume = 100;
         bool ngs_enable = true;
         bool pstv_mode = false;
-        std::string backend_renderer = "Vulkan";
         int gpu_idx = 0;
 #ifdef __ANDROID__
         std::string custom_driver_name{};
@@ -88,7 +85,6 @@ struct Config {
         bool export_textures = false;
         bool export_as_png = true;
         bool shader_cache = true;
-        bool texture_cache = true;
         bool stretch_the_display_area = false;
         int file_loading_delay = 0;
         bool psn_signed_in = false;
@@ -98,7 +94,6 @@ struct Config {
         int sys_time_format = static_cast<int>(SCE_SYSTEM_PARAM_TIME_FORMAT_12HOUR);
         std::vector<uint64_t> ime_langs = { 4 };
         bool log_active_shaders = false;
-        bool color_surface_debug = false;
         bool validation_layer = false;
         bool tracy_primitive_impl = false;
         std::vector<std::string> tracy_advanced_profiling_modules;

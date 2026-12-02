@@ -1,21 +1,6 @@
 add_library(
 	renderer
 	STATIC
-	src/gl/attribute_formats.cpp
-	src/gl/color_formats.cpp
-	src/gl/compile_program.cpp
-	src/gl/draw.cpp
-	src/gl/fence.cpp
-	src/gl/renderer.cpp
-	src/gl/ring_buffer.cpp
-	src/gl/overlay_renderer.cpp
-	src/gl/screen_render.cpp
-	src/gl/surface_cache.cpp
-	src/gl/sync_state.cpp
-	src/gl/texture_formats.cpp
-	src/gl/texture.cpp
-	src/gl/uniforms.cpp
-
 	src/vulkan/allocator.cpp
 	src/vulkan/context.cpp
 	src/vulkan/context_snapshot.cpp
@@ -37,11 +22,12 @@ add_library(
 	src/vulkan/sampler_support.cpp
 	src/vulkan/texture.cpp
 	src/vulkan/yuv_convert.cpp
+	src/vulkan/tex_decode.cpp
 
 	src/texture/cache.cpp
 	src/texture/format.cpp
 	src/texture/palette.cpp
-	src/texture/pvrt-dec.cpp
+	src/texture/bc_decode.cpp
 	src/texture/replacement.cpp
 	src/texture/yuv.cpp
 
@@ -58,8 +44,8 @@ add_library(
 )
 
 target_include_directories(renderer PUBLIC include)
-target_link_libraries(renderer PUBLIC display mem stb shader glutil threads config util vkutil overlay)
-target_link_libraries(renderer PRIVATE dialog ddspp SDL3::SDL3 stb ffmpeg xxHash::xxhash concurrentqueue)
+target_link_libraries(renderer PUBLIC display mem stb shader threads config util vkutil overlay)
+target_link_libraries(renderer PRIVATE dialog ddspp hostio stb ffmpeg xxHash::xxhash concurrentqueue)
 
 if(ANDROID)
 	target_link_libraries(renderer PRIVATE android adrenotools)

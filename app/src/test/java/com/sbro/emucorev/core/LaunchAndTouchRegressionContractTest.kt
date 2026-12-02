@@ -28,7 +28,7 @@ class LaunchAndTouchRegressionContractTest {
         val bridge = kotlin("core/VitaLaunchBridge.kt")
         val callerSide = bridge.substringAfter("private suspend fun launchInstalledTitle").substringBefore("fun installFirmware")
         for (preparation in listOf("ensureCoreUpdated", "migrateLegacySaveData", "syncEffectiveDriverForLaunch",
-            "applyAngleEnvironment", "AngleEnvironment", "NativeLibraryLoader", "SaveStateAutomationPreferences", "validQuickStatePath")) {
+            "NativeLibraryLoader", "SaveStateAutomationPreferences", "validQuickStatePath")) {
             assertFalse("$preparation must not run in the caller process", callerSide.contains(preparation))
         }
         val emulator = kotlin("core/vita/Emulator.kt")
@@ -38,8 +38,7 @@ class LaunchAndTouchRegressionContractTest {
         assertTrue(prepare.contains("sweepOrphans()"))
         assertTrue(prepare.contains("gate.release()"))
         val preparation = kotlin("core/GameLaunchPreparation.kt")
-        for (step in listOf("ensureCoreUpdated()", "migrateLegacySaveData(context)", "syncEffectiveDriverForLaunch(titleId)",
-            "AngleEnvironment.apply(context, useAngle)")) {
+        for (step in listOf("ensureCoreUpdated()", "migrateLegacySaveData(context)", "syncEffectiveDriverForLaunch(titleId)")) {
             assertTrue(step, preparation.contains(step))
         }
         // Auto-load is decided from the Emulator process's own preferences.
@@ -77,11 +76,10 @@ class LaunchAndTouchRegressionContractTest {
     }
 
     @Test fun virtualTriggerReleaseMatchesTheBundledSdlAxisRange() {
-        val overlay = native("ECV/android/jni/input_overlay.cpp")
-        assertTrue(overlay.contains("value ? SDL_MAX_SINT16 : SDL_MIN_SINT16"))
-        val sdl = native("external/sdl/src/joystick/virtual/SDL_virtualjoystick.c")
-        assertTrue(sdl.contains("hwdata->axes[axis_triggerleft] = SDL_JOYSTICK_AXIS_MIN"))
-        assertTrue(sdl.contains("hwdata->axes[axis_triggerright] = SDL_JOYSTICK_AXIS_MIN"))
+        // The overlay releases a trigger by sending the joystick range minimum; the core turns it into 0 (a trigger is 0..32767).
+        val overlay = native("ECV/session/virtual_pad.cpp")
+        assertTrue(overlay.contains("value ? 32767 : 0"))
+        assertTrue(overlay.contains("(static_cast<int32_t>(value) + 32768) / 2"))
     }
 
     @Test fun nativeBufferKeepsAtomicAndNoncoherentSafetyChecks() {

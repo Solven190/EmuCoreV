@@ -33,7 +33,7 @@ namespace shader {
 static constexpr int COLOR_ATTACHMENT_TEXTURE_SLOT_IMAGE = 0;
 static constexpr int MASK_TEXTURE_SLOT_IMAGE = 1;
 static constexpr int COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE = 3;
-static constexpr uint32_t CURRENT_VERSION = 37; // 37: Vulkan mask bit (mask update programs write a storage image, the mask test is a specialization constant), W clamp clip plane (vertex uniform w_clamp); 36: native-colour o0 input is the packed surface word only for programs that read it raw or pack bytes, half programs get halves (B046/B168); 35: native-colour programs handing the packed o0 word back unchanged keep the surface layout (B157); 34: Vita depth range rule (far-plane clip distance / fragment discard, per-vertex clamp without depth clamp); 33: GXM dither on <8 bit colour surfaces (dither_enabled uniform); 28: shader module keys cover every Hints field the recompiler reads; 29: native-colour o0 register layout, raw f16 register moves; 30: native-colour half flags; 31: native-colour o0 is packed bytes only when the program packs; 32: unaligned store spill follows the mask span (B008), immediate sources ignore the repeat offset (B014)
+static constexpr uint32_t CURRENT_VERSION = 39; // 39: clip-space depth written without dividing by w (no NaN on the eye plane); 38: vertex pulling (vertex attributes whose stride or offset is not a multiple of their component size are read from guest memory by the vertex shader, vertex render info stream_info[]); 37: Vulkan mask bit (mask update programs write a storage image, the mask test is a specialization constant), W clamp clip plane (vertex uniform w_clamp); 36: native-colour o0 input is the packed surface word only for programs that read it raw or pack bytes, half programs get halves (B046/B168); 35: native-colour programs handing the packed o0 word back unchanged keep the surface layout (B157); 34: Vita depth range rule (far-plane clip distance / fragment discard, per-vertex clamp without depth clamp); 33: GXM dither on <8 bit colour surfaces (dither_enabled uniform); 28: shader module keys cover every Hints field the recompiler reads; 29: native-colour o0 register layout, raw f16 register moves; 30: native-colour half flags; 31: native-colour o0 is packed bytes only when the program packs; 32: unaligned store spill follows the mask span (B008), immediate sources ignore the repeat offset (B014)
 // fragment shader using the rendering surface as a storage image (because of shader interlock) have a line
 // layout (constant_id = GAMMA_CORRECTION_SPECIALIZATIO_ID) const bool is_srgb = false;
 // Setting this constant to true performs gamma correction in the shader
@@ -41,14 +41,7 @@ static constexpr uint32_t GAMMA_CORRECTION_SPECIALIZATION_ID = 0;
 // fragment shaders of a renderer using the mask bit test the scene's mask only when this specialization constant is true
 static constexpr uint32_t MASK_TEST_SPECIALIZATION_ID = 1;
 
-enum struct Target {
-    GLSLOpenGL,
-    SpirVOpenGL,
-    SpirVVulkan
-};
-
 struct GeneratedShader {
-    std::string glsl;
     usse::SpirvCode spirv;
     // USSE instructions the translator dropped (counted in every build type, 0 = fully translated)
     usse::UsseTranslationStats usse_stats;
@@ -57,12 +50,9 @@ struct GeneratedShader {
 // Dump generated SPIR-V disassembly up to this point
 void spirv_disasm_print(const usse::SpirvCode &spirv_binary, std::string *spirv_dump = nullptr);
 
-// the returned object will only have its glsl or spirv field non-empty depending on the target
-// Cache-only callbacks can disable disassembly without suppressing GLSL output.
-GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &shader_hash, const FeatureState &features, const Target target, const Hints &hints, bool maskupdate = false,
+// Cache-only callbacks can disable disassembly.
+GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &shader_hash, const FeatureState &features, const Hints &hints, bool maskupdate = false,
     bool force_shader_debug = false, const std::function<bool(const std::string &ext, const std::string &dump)> &dumper = nullptr,
     bool dump_disassembly = true);
-
-void convert_gxp_to_glsl_from_filepath(const std::string &shader_filepath_utf8);
 
 } // namespace shader

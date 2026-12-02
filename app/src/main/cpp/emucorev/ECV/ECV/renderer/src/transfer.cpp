@@ -272,7 +272,11 @@ COMMAND(handle_transfer_copy) {
 #endif
     SceGxmTransferType dst_type = helper.pop<SceGxmTransferType>();
 
-    if (use_gpu_depth_transfer && renderer.current_backend == Backend::Vulkan) {
+    // this transfer writes guest bytes that a pixel snapshot of an earlier one may stand in for
+    dynamic_cast<vulkan::VKState &>(renderer).surface_cache.drop_transfer_snapshots(images[1].address.address(),
+        static_cast<Address>(std::min<uint64_t>(static_cast<uint64_t>(images[1].address.address()) + static_cast<uint64_t>(std::max<int32_t>(images[1].stride, 0)) * (static_cast<uint64_t>(images[1].y) + images[1].height) + static_cast<uint64_t>(images[1].x + images[1].width) * transfer::pixel_bytes(images[1].format), UINT32_MAX)));
+
+    if (use_gpu_depth_transfer) {
         auto &vk_state = dynamic_cast<vulkan::VKState &>(renderer);
         if (vk_state.surface_cache.try_transfer_depth_gpu(images[0].address.address(), images[1].address.address(), images[0].width, images[0].height)) {
 #if ECV_LAB_PROF
@@ -283,7 +287,7 @@ COMMAND(handle_transfer_copy) {
         }
     }
 
-    if (colorKeyMode == SCE_GXM_TRANSFER_COLORKEY_NONE && renderer.current_backend == Backend::Vulkan
+    if (colorKeyMode == SCE_GXM_TRANSFER_COLORKEY_NONE
         && dynamic_cast<vulkan::VKState &>(renderer).surface_cache.try_transfer_color_gpu(mem, vulkan::VKSurfaceCache::ColorTransferKind::Copy, images[0], images[1], src_type, dst_type, 0)) {
 #if ECV_LAB_PROF
         ecv::oracle::prof::xfer(ecv::oracle::prof::XK_COPY, images[0].address.address(), images[1].address.address(), images[0].width, images[0].height, true);
@@ -343,34 +347,40 @@ COMMAND(handle_transfer_copy) {
         delete[] images;
     };
 
-    if (renderer.current_backend == Backend::Vulkan && renderer.features.enable_memory_mapping && !renderer.disable_surface_sync) {
+    // the destination may still receive a queued scene write-back: the transfer lands after it
+    const uint64_t dst_first = images[1].address.address();
+    const uint64_t dst_rows = static_cast<uint64_t>(images[1].y) + images[1].height;
+    // linear: whole rows up to the last one; tiled / swizzled: rows of 32x32 tiles (an upper bound is enough here)
+    const uint64_t dst_bytes = dst_type == SCE_GXM_TRANSFER_LINEAR
+        ? static_cast<uint64_t>(std::max<int32_t>(images[1].stride, 0)) * dst_rows
+        : static_cast<uint64_t>(std::max<int32_t>(images[1].stride, 0)) * (dst_rows + 31)
+            + static_cast<uint64_t>(images[1].x + images[1].width + 31) * 32 * transfer::pixel_bytes(dst_fmt);
+
+    if (renderer.features.enable_memory_mapping) {
         const uint32_t src_read_size = images[0].stride * (images[0].y + images[0].height);
         const uint32_t dst_write_size = images[1].stride * (images[1].y + images[1].height);
-        if (dynamic_cast<vulkan::VKState &>(renderer).surface_cache.check_for_surface(mem, images[0].address.address(), copy_operation, images[1].address.address() /*, src_read_size, dst_write_size*/)) {
+        vulkan::VKSurfaceCache &surface_cache = dynamic_cast<vulkan::VKState &>(renderer).surface_cache;
+        // a texture bound from the destination while the copy is queued samples the pixels the GPU copied (no wait for the GPU and the wait thread)
+        const bool snapshot = colorKeyMode == SCE_GXM_TRANSFER_COLORKEY_NONE && src_fmt == dst_fmt
+            && surface_cache.record_transfer_snapshot(mem, images[0], images[1], src_type, dst_type);
+        // the deferred transfer registers the bytes it writes: a texture bound from them waits for it (wait_pending_transfer_writes)
+        if (dynamic_cast<vulkan::VKState &>(renderer).surface_cache.check_for_surface(mem, images[0].address.address(), copy_operation, images[1].address.address(), 0, static_cast<uint32_t>(std::min<uint64_t>(dst_bytes, UINT32_MAX)) /*, src_read_size, dst_write_size*/)) {
             LOG_WARN_ONCE("transfer_copy: surface-synced src=0x{:08X}→dst=0x{:08X} fmt=0x{:X} {}x{} srcXY=({},{}) dstXY=({},{})",
                 images[0].address.address(), images[1].address.address(),
                 fmt::underlying(src_fmt), images[0].width, images[0].height,
                 images[0].x, images[0].y, images[1].x, images[1].y);
             return;
         }
+        if (snapshot)
+            surface_cache.discard_last_transfer_snapshot();
 
         LOG_WARN_ONCE("transfer_copy: no surface sync for src=0x{:08X}→dst=0x{:08X} fmt=0x{:X} {}x{}",
             images[0].address.address(), images[1].address.address(),
             fmt::underlying(src_fmt), images[0].width, images[0].height);
     }
 
-    if (renderer.current_backend == Backend::Vulkan) {
-        // the destination may still receive a queued scene write-back: the transfer lands after it
-        const uint64_t dst_first = images[1].address.address();
-        const uint64_t dst_rows = static_cast<uint64_t>(images[1].y) + images[1].height;
-        // linear: whole rows up to the last one; tiled / swizzled: rows of 32x32 tiles (an upper bound is enough here)
-        const uint64_t dst_bytes = dst_type == SCE_GXM_TRANSFER_LINEAR
-            ? static_cast<uint64_t>(std::max<int32_t>(images[1].stride, 0)) * dst_rows
-            : static_cast<uint64_t>(std::max<int32_t>(images[1].stride, 0)) * (dst_rows + 31)
-                + static_cast<uint64_t>(images[1].x + images[1].width + 31) * 32 * transfer::pixel_bytes(dst_fmt);
-        dynamic_cast<vulkan::VKState &>(renderer).surface_cache.wait_pending_writes(static_cast<Address>(dst_first),
-            static_cast<Address>(std::min<uint64_t>(dst_first + dst_bytes, UINT32_MAX)));
-    }
+    dynamic_cast<vulkan::VKState &>(renderer).surface_cache.wait_pending_writes(static_cast<Address>(dst_first),
+        static_cast<Address>(std::min<uint64_t>(dst_first + dst_bytes, UINT32_MAX)));
     copy_operation();
 }
 
@@ -432,14 +442,15 @@ COMMAND(handle_transfer_downscale) {
     TRACY_FUNC_COMMANDS(handle_transfer_downscale);
     SceGxmTransferImage *src = helper.pop<SceGxmTransferImage *>();
     SceGxmTransferImage *dst = helper.pop<SceGxmTransferImage *>();
+    dynamic_cast<vulkan::VKState &>(renderer).surface_cache.drop_transfer_snapshots(dst->address.address(),
+        static_cast<Address>(std::min<uint64_t>(static_cast<uint64_t>(dst->address.address()) + static_cast<uint64_t>(std::max<int32_t>(dst->stride, 0)) * (static_cast<uint64_t>(dst->y) + dst->height) + static_cast<uint64_t>(dst->x + dst->width) * transfer::pixel_bytes(dst->format), UINT32_MAX)));
 #if ECV_ORACLE
     if (ecv::oracle::gpu::enabled())
         ecv::oracle::gpu::xfer("down", src->address.address(), static_cast<uint32_t>(src->format), src->x, src->y, src->width, src->height, src->stride,
             dst->address.address(), static_cast<uint32_t>(dst->format), dst->x, dst->y, dst->width, dst->height, dst->stride, 0);
 #endif
 
-    if (renderer.current_backend == Backend::Vulkan
-        && dynamic_cast<vulkan::VKState &>(renderer).surface_cache.try_transfer_color_gpu(mem, vulkan::VKSurfaceCache::ColorTransferKind::Downscale, *src, *dst,
+    if (dynamic_cast<vulkan::VKState &>(renderer).surface_cache.try_transfer_color_gpu(mem, vulkan::VKSurfaceCache::ColorTransferKind::Downscale, *src, *dst,
             SCE_GXM_TRANSFER_LINEAR, SCE_GXM_TRANSFER_LINEAR, 0)) {
 #if ECV_LAB_PROF
         ecv::oracle::prof::xfer(ecv::oracle::prof::XK_DOWNSCALE, src->address.address(), dst->address.address(), src->width, src->height, true);
@@ -471,22 +482,21 @@ COMMAND(handle_transfer_downscale) {
     };
 
     bool surface_synced = false;
-    if (renderer.current_backend == Backend::Vulkan && renderer.features.enable_memory_mapping && !renderer.disable_surface_sync) {
+    if (renderer.features.enable_memory_mapping) {
         // src->address has already been adjusted to the first read byte above
-        surface_synced = dynamic_cast<vulkan::VKState &>(renderer).surface_cache.check_for_surface(mem, src->address.address(), downscale_operation, dst->address.address(), static_cast<uint32_t>(std::min<uint64_t>(transfer_region_bytes(*src, pixel_bytes), UINT32_MAX)));
+        surface_synced = dynamic_cast<vulkan::VKState &>(renderer).surface_cache.check_for_surface(mem, src->address.address(), downscale_operation, dst->address.address(), static_cast<uint32_t>(std::min<uint64_t>(transfer_region_bytes(*src, pixel_bytes), UINT32_MAX)),
+            static_cast<uint32_t>(std::min<uint64_t>(transfer_region_bytes(*dst, transfer::pixel_bytes(dst->format)), UINT32_MAX)));
     }
 
     if (surface_synced)
         // the surface cache runs it once the GPU surface has been written back to guest memory
         return;
 
-    if (renderer.current_backend == Backend::Vulkan) {
-        // the destination may still receive a queued scene write-back: the transfer lands after it
-        const uint64_t dst_first = dst->address.address();
-        const uint64_t dst_bytes = transfer_region_bytes(*dst, transfer::pixel_bytes(dst->format));
-        dynamic_cast<vulkan::VKState &>(renderer).surface_cache.wait_pending_writes(static_cast<Address>(dst_first),
-            static_cast<Address>(std::min<uint64_t>(dst_first + dst_bytes, UINT32_MAX)));
-    }
+    // the destination may still receive a queued scene write-back: the transfer lands after it
+    const uint64_t dst_first = dst->address.address();
+    const uint64_t dst_bytes = transfer_region_bytes(*dst, transfer::pixel_bytes(dst->format));
+    dynamic_cast<vulkan::VKState &>(renderer).surface_cache.wait_pending_writes(static_cast<Address>(dst_first),
+        static_cast<Address>(std::min<uint64_t>(dst_first + dst_bytes, UINT32_MAX)));
     downscale_operation();
 }
 
@@ -500,8 +510,7 @@ COMMAND(handle_transfer_fill) {
         ecv::oracle::gpu::xfer("fill", 0, 0, 0, 0, 0, 0, 0, dest->address.address(), static_cast<uint32_t>(dest->format), dest->x, dest->y, dest->width, dest->height,
             dest->stride, fill_color);
 #endif
-    if (renderer.current_backend == Backend::Vulkan
-        && dynamic_cast<vulkan::VKState &>(renderer).surface_cache.try_transfer_color_gpu(mem, vulkan::VKSurfaceCache::ColorTransferKind::Fill, *dest, *dest,
+    if (dynamic_cast<vulkan::VKState &>(renderer).surface_cache.try_transfer_color_gpu(mem, vulkan::VKSurfaceCache::ColorTransferKind::Fill, *dest, *dest,
             SCE_GXM_TRANSFER_LINEAR, SCE_GXM_TRANSFER_LINEAR, fill_color)) {
 #if ECV_LAB_PROF
         ecv::oracle::prof::xfer(ecv::oracle::prof::XK_FILL, 0, dest->address.address(), dest->width, dest->height, true);
@@ -528,8 +537,7 @@ COMMAND(handle_transfer_fill) {
                 log_hex(dest->address.address()), dest->width, dest->height, dest->x, dest->y, dest->stride);
         } else {
             // the destination may still receive a queued scene write-back: the fill lands after it
-            if (renderer.current_backend == Backend::Vulkan)
-                dynamic_cast<vulkan::VKState &>(renderer).surface_cache.wait_pending_writes(static_cast<Address>(first_byte), static_cast<Address>(end_byte));
+            dynamic_cast<vulkan::VKState &>(renderer).surface_cache.wait_pending_writes(static_cast<Address>(first_byte), static_cast<Address>(end_byte));
             // build the row once, then fill row by row
             std::vector<uint8_t> row(static_cast<size_t>(dest->width) * bytes_per_pixel);
             fill_transfer_row(row.data(), dest->width, pixel, bytes_per_pixel);
@@ -541,9 +549,7 @@ COMMAND(handle_transfer_fill) {
             }
 
             // The fill bypassed the GPU: a cached surface covering these bytes must re-upload them.
-            // (The GL surface cache has no CPU-write tracking to hook into.)
-            if (renderer.current_backend == Backend::Vulkan)
-                dynamic_cast<vulkan::VKState &>(renderer).surface_cache.mark_guest_range_written(static_cast<Address>(first_byte), static_cast<Address>(end_byte));
+            dynamic_cast<vulkan::VKState &>(renderer).surface_cache.mark_guest_range_written(static_cast<Address>(first_byte), static_cast<Address>(end_byte));
         }
     }
 

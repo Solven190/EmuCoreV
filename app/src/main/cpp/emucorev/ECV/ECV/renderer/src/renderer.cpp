@@ -29,10 +29,7 @@
 #include <overlay/common_dialog.h>
 #include <overlay/display_manager.h>
 #include <overlay/font.h>
-#include <overlay/pause_overlay.h>
 #include <overlay/shader_compile_notice.h>
-#include <renderer/gl/state.h>
-#include <renderer/gl/types.h>
 #include <renderer/vulkan/functions.h>
 
 #include <gxm/functions.h>
@@ -55,7 +52,7 @@ void State::update_overlays() {
             auto notice = overlay_manager->get<overlay::shader_compile_notice>();
             if (!notice)
                 notice = overlay_manager->create<overlay::shader_compile_notice>();
-            notice->update_count(m_shaders_compiled_count, current_backend == Backend::Vulkan);
+            notice->update_count(m_shaders_compiled_count);
         } else if (m_shaders_compiled_count > 0) {
             auto notice = overlay_manager->get<overlay::shader_compile_notice>();
             if (notice && notice->should_hide()) {
@@ -65,19 +62,8 @@ void State::update_overlays() {
         }
     }
 
-    {
-        const bool is_paused = paused.load(std::memory_order_relaxed);
-        overlay_manager->set_paused(is_paused);
-        const bool show_pause = show_pause_overlay.load(std::memory_order_relaxed)
-            && !android_menu_paused.load(std::memory_order_relaxed);
-        if (should_display_pause_overlay(is_paused, show_pause)) {
-            if (!overlay_manager->get<overlay::pause_overlay>())
-                overlay_manager->create<overlay::pause_overlay>();
-        } else {
-            if (overlay_manager->get<overlay::pause_overlay>())
-                overlay_manager->remove<overlay::pause_overlay>();
-        }
-    }
+    // No "Emulation Paused" card: a pause comes from the in-game menu (which covers the frame) or a save state load.
+    overlay_manager->set_paused(paused.load(std::memory_order_relaxed));
 
     if (common_dialog) {
         auto dlg = overlay_manager->get<overlay::common_dialog_overlay>();
@@ -250,10 +236,6 @@ void destroy_context(State &state, std::unique_ptr<Context> &context) {
 void destroy_context_during_shutdown(State &state, std::unique_ptr<Context> &context) {
     assert(!state.render_thread);
 
-    if (state.current_backend == Backend::OpenGL) {
-        state.set_current();
-    }
-
     if (state.context == context.get()) {
         state.context = nullptr;
     }
@@ -274,15 +256,7 @@ void destroy_render_target_during_shutdown(State &state, std::unique_ptr<RenderT
     if (!rt)
         return;
 
-    switch (state.current_backend) {
-    case Backend::OpenGL:
-        state.set_current();
-        break;
-
-    case Backend::Vulkan:
-        vulkan::destroy(dynamic_cast<vulkan::VKState &>(state), rt);
-        break;
-    }
+    vulkan::destroy(dynamic_cast<vulkan::VKState &>(state), rt);
 
     rt.reset();
 }

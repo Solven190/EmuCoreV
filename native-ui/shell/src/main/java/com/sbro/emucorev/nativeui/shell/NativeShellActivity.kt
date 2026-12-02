@@ -66,6 +66,8 @@ open class NativeShellActivity : NativeActivity() {
     private external fun nativeHomeDialog(action: String, titleId: String, contentWidth: Int, contentHeight: Int, buttons: Int)
     private external fun nativeHomeDialogClose()
     private external fun nativeHomeTitleDeleted(titleId: String)
+    private external fun nativeFolderRenamed(folderId: String, name: String)
+    private external fun nativeFolderEditEnded()
     private external fun nativeQuickMenuValues(brightness: Float, music: Float, micDisabled: Boolean)
     private external fun nativeEnterHomeEditMode()
     private external fun nativeSetNotificationAlerts(on: Boolean)
@@ -186,6 +188,25 @@ open class NativeShellActivity : NativeActivity() {
     /** Back reached the idle shell (nothing left to close). Default: leave. */
     protected open fun onExitRequested() = finish()
 
+    /**
+     * String resource of a confirmation shown (as the shell's own dialog, Cancel / OK buttons) before
+     * [onExitRequested] runs; null leaves without asking.
+     */
+    protected open val exitConfirmation: Int? get() = null
+
+    /** Leaving the shell, asking first when the host wants a confirmation. Any thread. */
+    private fun requestExit() {
+        val message = exitConfirmation
+        if (message == null) {
+            mainHandler.post { if (!closed.get() && !isFinishing) onExitRequested() }
+            return
+        }
+        runApp {
+            showHomeDialog(EXIT_ACTION, "", { it.message(getString(message)) },
+                listOf(getString(R.string.native_ui_cancel), getString(R.string.native_ui_ok)))
+        }
+    }
+
     @Suppress("unused")
     fun onNativeExitRequested(reason: String) {
         // The edit-mode wallpaper tool of a Home page ("wallpaper:<page>"): choose that page's background.
@@ -200,7 +221,7 @@ open class NativeShellActivity : NativeActivity() {
             }
             return
         }
-        mainHandler.post { if (!closed.get() && !isFinishing) onExitRequested() }
+        requestExit()
     }
 
     /** Real trophy data for the Trophy Collection application (read only). */
@@ -298,7 +319,7 @@ open class NativeShellActivity : NativeActivity() {
                 }
                 "qm_mic" -> setQuickMenuMicDisabled(value == "1")
                 // Power Off: leave the native library.
-                "qm_power_off" -> onExitRequested()
+                "qm_power_off" -> requestExit()
             }
         }
     }
@@ -450,7 +471,29 @@ open class NativeShellActivity : NativeActivity() {
     @Suppress("unused")
     fun onNativeHomeAction(action: String, titleId: String) {
         if (closed.get()) return
+        if (action == "${EXIT_ACTION}_confirm") {
+            mainHandler.post { if (!closed.get() && !isFinishing) onExitRequested() }
+            return
+        }
         if (action.startsWith("qm_")) { quickMenuAction(action, titleId); return }
+        if (action.startsWith("folder_label:")) {
+            // "folder_label:<slot>:<title>": the title images of one folder (shell.cpp folder_label_images).
+            val slot = action.substringAfter(':').substringBefore(':').toIntOrNull() ?: return
+            val title = action.substringAfter(':').substringAfter(':')
+            runApp { if (::images.isInitialized) images.uploadFolderTitle(slot, title) }
+            return
+        }
+        if (action.startsWith("folder_edit_begin:")) {
+            // The folder name text box of the open folder (template eed0f97e, db885465): the text is
+            // drawn by the shell, the system keyboard feeds a hidden EditText (51 characters at most).
+            val current = action.substringAfter(':')
+            mainHandler.post { if (!closed.get() && !isFinishing) beginFolderEdit(titleId, current) }
+            return
+        }
+        if (action == "folder_edit_end") {
+            mainHandler.post { endFolderEdit() }
+            return
+        }
         if (action.startsWith(PAGE_BACKGROUND_ACTION)) {
             val page = titleId.toIntOrNull() ?: return
             if (action.endsWith("_1")) {
@@ -486,6 +529,56 @@ open class NativeShellActivity : NativeActivity() {
         }
     }
 
+    private var folderEditor: android.widget.EditText? = null
+    private var folderEditId = ""
+    private var folderEditOriginal = ""
+
+    private fun beginFolderEdit(folderId: String, current: String) {
+        endFolderEdit()
+        val input = android.widget.EditText(this).apply {
+            alpha = 0f
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE or
+                android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            filters = arrayOf(android.text.InputFilter.LengthFilter(FOLDER_NAME_MAX_LENGTH))
+            setText(current)
+            setSelection(text.length)
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    val text = s?.toString().orEmpty()
+                    runApp { if (::images.isInitialized) images.uploadFolderEditText(text) }
+                }
+            })
+            setOnEditorActionListener { _, _, _ -> endFolderEdit(); true }
+        }
+        folderEditor = input
+        folderEditId = folderId
+        folderEditOriginal = current
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        addContentView(input, android.view.ViewGroup.LayoutParams(1, 1))
+        runApp { if (::images.isInitialized) images.uploadFolderEditText(current) }
+        input.requestFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+            .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    /** End of editing (Enter / Done, a tap outside the field): kept only when the text changed (FUN_810c5eaa). */
+    private fun endFolderEdit() {
+        val input = folderEditor ?: return
+        folderEditor = null
+        val name = input.text.toString().trim()
+        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+            .hideSoftInputFromWindow(input.windowToken, 0)
+        (input.parent as? android.view.ViewGroup)?.removeView(input)
+        if (name.isNotEmpty() && name != folderEditOriginal) synchronized(nativeBridgeLock) {
+            if (!closed.get()) nativeFolderRenamed(folderEditId, name)
+        }
+        synchronized(nativeBridgeLock) { if (!closed.get()) nativeFolderEditEnded() }
+    }
+
     private fun homeAction(action: String, titleId: String) {
         val name = catalogEntries.firstOrNull { it.id == titleId }?.title ?: titleId
         when (action) {
@@ -499,9 +592,18 @@ open class NativeShellActivity : NativeActivity() {
                 } finally { icon?.recycle() }
             }
             "information" -> {
-                val rows = titleInformation(titleId)?.rows
-                    ?: listOf(getString(R.string.native_ui_info_name) to name)
-                showHomeDialog(action, titleId, { it.information(rows) }, listOf(getString(R.string.native_ui_ok)))
+                // The Information page (applauncher template 6677a4d5): the title icon, the rows and a
+                // back button, no dialog buttons. Other than the user's games (their row kinds 0..5,
+                // shell.elf FUN_810e005c table 815443f0) the firmware lists Name, Parental Controls,
+                // Updated, Size and Version (table 81544434, kinds 0, 2..5); the built-in
+                // applications give the data they have.
+                val info = titleInformation(titleId)
+                val rows = info?.rows ?: systemApplicationRows(name)
+                val iconFile = info?.icon ?: File(resourceRoot ?: return, "system-apps/$titleId/icon0.png")
+                val icon = iconFile.takeIf(File::isFile)?.let { BitmapFactory.decodeFile(it.path) }
+                try {
+                    showHomeDialog(action, titleId, { it.information(rows) }, emptyList(), icon)
+                } finally { icon?.recycle() }
             }
             "update_history" -> {
                 val entries = titleUpdateHistory(titleId)
@@ -512,6 +614,25 @@ open class NativeShellActivity : NativeActivity() {
             }
             "deleted" -> refreshHomeCatalog()
         }
+    }
+
+    /**
+     * Information rows of a built-in application (kinds 0, 2..5 of the firmware table): the name,
+     * Parental Controls and Updated / Size without data show the firmware's dash (FUN_810e0406);
+     * Updated and Version are this application's own (PROVISIONAL: the firmware reads them from
+     * app.db and the title's param.sfo).
+     */
+    private fun systemApplicationRows(name: String): List<Pair<String, String>> {
+        val pkg = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
+        val updated = pkg?.lastUpdateTime?.takeIf { it > 0L }
+            ?.let { android.text.format.DateFormat.getDateFormat(this).format(java.util.Date(it)) } ?: "-"
+        return listOf(
+            getString(R.string.native_ui_info_name) to name,
+            getString(R.string.native_ui_info_parental) to "-",
+            getString(R.string.native_ui_info_updated) to updated,
+            getString(R.string.native_ui_info_size) to "-",
+            getString(R.string.native_ui_info_version) to (pkg?.versionName ?: "-"),
+        )
     }
 
     /** Quick menu labels (shell.cpp qm_image_*): impose_plugin strings in its text styles. */
@@ -534,13 +655,18 @@ open class NativeShellActivity : NativeActivity() {
     }
 
     /** Uploads the dialog content and button labels, then shows the dialog. Any worker thread. */
-    private fun showHomeDialog(action: String, titleId: String, content: (ShellDialogText) -> Bitmap, buttons: List<String>) {
+    private fun showHomeDialog(action: String, titleId: String, content: (ShellDialogText) -> Bitmap, buttons: List<String>,
+        icon: Bitmap? = null) {
         val resources = resourceRoot ?: return
         val loader = if (::images.isInitialized) images else return
         val text = ShellDialogText(resources)
         val body = content(text)
         try {
             loader.uploadBitmap(HOME_DIALOG_CONTENT_IMAGE, body)
+            if (action == "information") {
+                val raster = text.informationIcon(icon)
+                try { loader.uploadBitmap(HOME_DIALOG_ICON_IMAGE, raster) } finally { raster.recycle() }
+            }
             buttons.forEachIndexed { index, label ->
                 val bitmap = text.buttonLabel(label)
                 try { loader.uploadBitmap(HOME_DIALOG_BUTTON_IMAGE + index, bitmap) } finally { bitmap.recycle() }
@@ -586,6 +712,7 @@ open class NativeShellActivity : NativeActivity() {
                 TRANSFER_QUESTION_IMAGE to text.question(getString(R.string.native_ui_notif_cancel_download)),
                 TRANSFER_YES_IMAGE to text.label(getString(R.string.native_ui_yes)),
                 TRANSFER_NO_IMAGE to text.label(getString(R.string.native_ui_no)),
+                TRANSFER_CLEAR_IMAGE to text.label(getString(R.string.native_ui_clear_all), ShellTransferText.CLEAR_BUTTON_WIDTH),
             ).forEach { (id, bitmap) -> try { loader.uploadBitmap(id, bitmap) } finally { bitmap.recycle() } }
             transferPromptsUploaded = true
         }
@@ -870,7 +997,7 @@ open class NativeShellActivity : NativeActivity() {
         override val settings get() = shellSettings
         override fun applyDisplayArea(mode: Int) = nativeSetDisplayArea(mode)
         override fun applyClock() { mainHandler.post { deviceStatus.stop(); startStatusIfResumed() } }
-        override fun exitMode() { mainHandler.post { if (!closed.get() && !isFinishing) onExitRequested() } }
+        override fun exitMode() { requestExit() }
         override val customThemes get() = shellThemes.installed()
         override val activeCustomTheme get() = shellThemes.activeTheme
         override fun selectWaveTheme(name: String) {
@@ -1453,6 +1580,9 @@ open class NativeShellActivity : NativeActivity() {
         private const val REQUEST_HOME_PHOTO = 7102
         /** Home dialog of the edit-mode wallpaper tool (shell.cpp: buttons report "<action>_<index>"). */
         private const val PAGE_BACKGROUND_ACTION = "page_background"
+        private const val FOLDER_NAME_MAX_LENGTH = 51  // applauncher eed0f97e text_box db885465 max_length
+        /** Leave-the-shell confirmation (shell.cpp: two buttons, OK reports "<action>_confirm"). */
+        private const val EXIT_ACTION = "exit_library"
         /** home_edit.h kHomeMaxPages. */
         private const val MAX_HOME_PAGES = 10
         private const val MAX_ERRORS = 10
@@ -1472,10 +1602,12 @@ open class NativeShellActivity : NativeActivity() {
         // Home dialog rasters (shell.cpp home_dialog_content_id / home_dialog_button_ids).
         private const val HOME_DIALOG_CONTENT_IMAGE = 45030
         private const val HOME_DIALOG_BUTTON_IMAGE = 45031
+        private const val HOME_DIALOG_ICON_IMAGE = 45033
         // Transfer rasters (shell.cpp transfer_confirm_text_id / transfer_yes_text_id / transfer_no_text_id).
         private const val TRANSFER_QUESTION_IMAGE = 45020
         private const val TRANSFER_YES_IMAGE = 45021
         private const val TRANSFER_NO_IMAGE = 45022
+        private const val TRANSFER_CLEAR_IMAGE = 45023
         private const val TRANSFER_TEXT_IMAGE_BASE = 45100
         private const val TRANSFER_ICON_IMAGE_BASE = 45200
         /** shell_transfers::kMaxEntries. */

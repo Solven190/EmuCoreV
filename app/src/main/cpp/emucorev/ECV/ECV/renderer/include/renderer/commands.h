@@ -23,7 +23,6 @@
 #include <vector>
 
 namespace renderer {
-#define REPORT_MISSING(backend) LOG_ERROR("Unimplemented graphics API handler with backend {}", (int)backend)
 #define REPORT_STUBBED() LOG_INFO("Stubbed")
 
 struct Command;
@@ -189,7 +188,7 @@ bool do_command_push_data(CommandHelper &helper, Head arg1, Args... args2) {
 }
 
 template <typename... Args>
-Command *make_command(CommandAllocFunc alloc_func, CommandFreeFunc free_func, const CommandOpcode opcode, int *status, Args... arguments) {
+Command *make_command(const CommandAllocFunc &alloc_func, const CommandFreeFunc &free_func, const CommandOpcode opcode, int *status, Args... arguments) {
     Command *new_command = alloc_func();
 
     new_command->opcode = opcode;

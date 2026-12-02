@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 namespace renderer::vulkan::visibility {
@@ -43,6 +44,17 @@ constexpr uint32_t spare_slots = 1024;
 // Query slots of one scene. Slot i belongs to activations[i].
 struct SceneQueries {
     std::vector<Activation> activations;
+    // Entries of SET draws that were NOT drawn (their pipeline was still compiling, the draw was dropped): the result "no sample
+    // passed" would tell the game the object is occluded and make it cull the object (a door that blinks for the frames its
+    // test draw was skipped). Occlusion is only an optimisation: a test that could not run reports "visible".
+    std::vector<uint32_t> assumed_visible;
+
+    // A draw of this face state was skipped. INCREMENT counts can not be invented: those entries are left alone.
+    void assume_visible(const uint32_t entry, const bool increment, const uint32_t guest_entries) {
+        if (increment || entry >= guest_entries)
+            return;
+        assumed_visible.push_back(entry);
+    }
 
     // Returns the slot to begin, or -1 when the entry is out of range of the guest buffer or the pool is exhausted
     // (such an activation is not counted; the caller warns once).
@@ -52,7 +64,7 @@ struct SceneQueries {
         activations.push_back({ entry, increment });
         return static_cast<int32_t>(activations.size() - 1);
     }
-    bool empty() const { return activations.empty(); }
+    bool empty() const { return activations.empty() && assumed_visible.empty(); }
     uint32_t slots() const { return static_cast<uint32_t>(activations.size()); }
 };
 
@@ -65,20 +77,32 @@ struct EntryValue {
 // - increment activations add their sample count (saturating at 32 bits)
 // - set activations flag the entry: 1 when any sample passed
 // Entries are returned in ascending order, each once.
-inline std::vector<EntryValue> resolve(const std::vector<Activation> &activations, const uint32_t *slot_results) {
+// assumed: entries of skipped SET draws (SceneQueries::assumed_visible): they end up as 1.
+inline std::vector<EntryValue> resolve(const std::vector<Activation> &activations, const uint32_t *slot_results, const std::vector<uint32_t> &assumed = {}) {
     std::vector<EntryValue> values;
     values.reserve(activations.size());
+    // entry -> its position in `values` (one lookup per activation instead of a scan of the entries so far)
+    std::unordered_map<uint32_t, size_t> position;
+    position.reserve(activations.size() + assumed.size());
     for (size_t slot = 0; slot < activations.size(); slot++) {
         const Activation &a = activations[slot];
         const uint32_t add = a.increment ? slot_results[slot] : (slot_results[slot] != 0 ? 1u : 0u);
-        auto it = std::find_if(values.begin(), values.end(), [&](const EntryValue &v) { return v.entry == a.entry; });
-        if (it == values.end()) {
+        const auto [pos, inserted] = position.try_emplace(a.entry, values.size());
+        if (inserted) {
             values.push_back({ a.entry, add });
         } else {
             // set after increment keeps the count, set after set stays 1
-            const uint64_t sum = static_cast<uint64_t>(it->value) + add;
-            it->value = a.increment ? static_cast<uint32_t>(std::min<uint64_t>(sum, 0xFFFFFFFFu)) : std::max(it->value, add);
+            EntryValue &v = values[pos->second];
+            const uint64_t sum = static_cast<uint64_t>(v.value) + add;
+            v.value = a.increment ? static_cast<uint32_t>(std::min<uint64_t>(sum, 0xFFFFFFFFu)) : std::max(v.value, add);
         }
+    }
+    for (const uint32_t entry : assumed) {
+        const auto [pos, inserted] = position.try_emplace(entry, values.size());
+        if (inserted)
+            values.push_back({ entry, 1u });
+        else if (values[pos->second].value == 0)
+            values[pos->second].value = 1u;
     }
     std::sort(values.begin(), values.end(), [](const EntryValue &l, const EntryValue &r) { return l.entry < r.entry; });
     return values;

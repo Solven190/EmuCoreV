@@ -43,6 +43,7 @@
 #else
 #include <csignal>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <setjmp.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -198,6 +199,28 @@ static inline uint8_t *debug_host_run(const MemState &state, Address addr, uint3
     return base + addr;
 }
 
+#ifdef __linux__
+// Copies host bytes with the kernel's copy_from_user through a non-blocking pipe (see debug_safe_copy_guest).
+static bool debug_pipe_copy(uint8_t *dst, const uint8_t *src, uint32_t run) {
+    thread_local int fds[2] = { -1, -1 };
+    if (fds[0] < 0 && pipe2(fds, O_NONBLOCK | O_CLOEXEC) != 0) {
+        fds[0] = fds[1] = -1;
+        return false;
+    }
+    constexpr uint32_t chunk = 4096;
+    uint32_t off = 0;
+    while (off < run) {
+        const uint32_t n = std::min<uint32_t>(chunk, run - off);
+        if (write(fds[1], src + off, n) != static_cast<ssize_t>(n))
+            return false;
+        if (read(fds[0], dst + off, n) != static_cast<ssize_t>(n))
+            return false;
+        off += n;
+    }
+    return true;
+}
+#endif
+
 bool debug_safe_copy_guest(const MemState &state, Address addr, void *dst, uint32_t size) {
     if (!state.memory || !dst || !size || addr < state.host_page_size || addr + size < addr)
         return false;
@@ -231,8 +254,13 @@ bool debug_safe_copy_guest(const MemState &state, Address addr, void *dst, uint3
         // protected page fails without re-entering the emulator's signal handler.
         iovec local{ static_cast<uint8_t *>(dst) + done, run };
         iovec remote{ src, run };
-        if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != static_cast<ssize_t>(run))
-            return false;
+        if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != static_cast<ssize_t>(run)) {
+            // process_vm_readv pins the pages (get_user_pages), which a dma-buf / AHardwareBuffer mapping (native-buffer
+            // zero copy) refuses even though the process reads it fine. A pipe write copies through the ordinary user
+            // fault path: an inaccessible page still ends in EFAULT, never in a signal.
+            if (!debug_pipe_copy(static_cast<uint8_t *>(dst) + done, src, run))
+                return false;
+        }
 #else
         memcpy(static_cast<uint8_t *>(dst) + done, src, run);
 #endif
@@ -656,6 +684,32 @@ bool is_protecting(MemState &state, Address addr, MemPerm *perm) {
     return false;
 }
 
+void pin_to_arena(const MemState &const_mem, Address addr, uint32_t size) {
+    MemState &mem = const_cast<MemState &>(const_mem);
+    if (!mem.use_page_table || size == 0)
+        return;
+    const std::unique_lock<std::shared_mutex> transition_lock(mem.external_transition_mutex);
+    mem.arena_pins.add(addr, size);
+    const uint32_t last_page = static_cast<uint32_t>((uint64_t{ addr } + size - 1) / KiB(4));
+    for (uint32_t page = addr / KiB(4); page <= last_page; page++) {
+        uint8_t *const entry = mem.page_table[page];
+        if (!entry || entry == mem.memory.get())
+            continue;
+        // already mapped: the live bytes are in the mapped buffer, bring them back
+        uint8_t *const arena = &mem.memory[static_cast<size_t>(page) * KiB(4)];
+        if (apply_host_protect(arena, KiB(4), MemPerm::ReadWrite, mem.host_page_size))
+            memcpy(arena, entry + static_cast<size_t>(page) * KiB(4), KiB(4));
+        std::atomic_thread_fence(std::memory_order_release);
+        mem.page_table[page] = mem.memory.get();
+    }
+}
+
+void unpin_from_arena(const MemState &mem, Address addr, uint32_t size) {
+    if (!mem.use_page_table)
+        return;
+    const_cast<MemState &>(mem).arena_pins.remove(addr, size);
+}
+
 void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *addr_ptr) {
     assert((size & 4095) == 0);
     if (!mem.use_page_table)
@@ -684,11 +738,12 @@ void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *a
     }
 
     std::atomic_thread_fence(std::memory_order_release);
-    for (uint32_t block = 0; block < size / KiB(4); block++)
-        mem.page_table[addr / KiB(4) + block] = page_table_entry;
-
-    apply_host_protect(original_address, size, MemPerm::None, mem.host_page_size);
-    release_external_shadow_pages(original_address, size, mem.host_page_size);
+    mem.arena_pins.for_each_unpinned_run(addr, size, [&](Address run, uint32_t run_size) {
+        for (uint32_t block = 0; block < run_size / KiB(4); block++)
+            mem.page_table[run / KiB(4) + block] = page_table_entry;
+        apply_host_protect(&mem.memory[run], run_size, MemPerm::None, mem.host_page_size);
+        release_external_shadow_pages(&mem.memory[run], run_size, mem.host_page_size);
+    });
 
     const std::unique_lock<std::mutex> lock(mem.protect_mutex);
     const std::lock_guard<std::mutex> ext_lock(mem.external_mapping_mutex);
@@ -750,10 +805,15 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
         uint8_t *arena = &mem.memory[mapping.address];
         // The guest can free this memblock while the unmap is still deferred
         if (apply_host_protect(arena, mapping.size, MemPerm::ReadWrite, mem.host_page_size)) {
-            memcpy(arena, addr_ptr, mapping.size);
+            // pinned pages are authoritative in the arena: the mapped buffer holds stale bytes of them
+            mem.arena_pins.for_each_unpinned_run(mapping.address, mapping.size, [&](Address run, uint32_t run_size) {
+                memcpy(&mem.memory[run], addr_ptr + (run - mapping.address), run_size);
+            });
             for (int verify_pass = 0; verify_pass < 4; verify_pass++) {
                 int recopied = 0;
                 for (uint32_t off = 0; off < mapping.size; off += KiB(4)) {
+                    if (mem.arena_pins.contains((mapping.address + off) / KiB(4)))
+                        continue;
                     if (memcmp(arena + off, addr_ptr + off, KiB(4)) != 0) {
                         memcpy(arena + off, addr_ptr + off, KiB(4));
                         recopied++;
@@ -820,6 +880,7 @@ void free(MemState &state, Address address) {
     }
     page.allocated = 0;
 
+    state.arena_pins.erase_pages(page_num, page.size);
     state.allocator.free(page_num, page.size);
     if (PAGE_NAME_TRACKING) {
         state.page_name_map.erase(page_num);

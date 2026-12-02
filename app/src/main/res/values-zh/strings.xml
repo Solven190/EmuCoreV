@@ -141,7 +141,6 @@
     <string name="settings_tab_storage">儲存空間</string>
     <string name="settings_tab_about">關於</string>
     <string name="settings_core_graphics_title">圖形</string>
-    <string name="settings_core_renderer_title">渲染器</string>
     <string name="settings_core_input_title">螢幕控制項</string>
     <string name="settings_core_audio_title">音訊</string>
     <string name="settings_core_pstv_mode">啟用 PSTV 模式</string>
@@ -153,31 +152,22 @@
     <string name="settings_core_resolution_value">%1$.2fx 渲染比例</string>
     <string name="settings_core_overlay_opacity_label">覆疊層不透明度</string>
     <string name="settings_core_overlay_opacity_value">%1$d%%</string>
-    <string name="settings_core_renderer_label">渲染器</string>
-    <string name="settings_renderer_vulkan">Vulkan</string>
-    <string name="settings_renderer_opengl">OpenGL</string>
     <string name="settings_core_screen_filter_label">螢幕濾鏡</string>
     <string name="settings_filter_bilinear">雙線性 (Bilinear)</string>
     <string name="settings_filter_nearest">最近鄰 (Nearest)</string>
     <string name="settings_core_anisotropic_label">非等向性濾鏡</string>
     <string name="settings_core_anisotropic_value">%1$dx</string>
-    <string name="settings_core_texture_cache">紋理快取</string>
     <string name="settings_core_async_pipeline">非同步管線編譯</string>
     <string name="settings_core_shader_compilation_notice">顯示著色器編譯通知</string>
     <string name="settings_core_gamepad_overlay">顯示遊戲手把覆疊層</string>
-    <string name="settings_core_touchpad_cursor">顯示觸控板游標</string>
     <string name="settings_core_overlay_scale_label">覆疊層縮放比例</string>
     <string name="settings_core_overlay_scale_value">%1$.1fx</string>
     <string name="settings_core_disable_motion">停用動態感測器</string>
     <string name="settings_core_analog_multiplier_label">類比搖桿倍率</string>
     <string name="settings_core_analog_multiplier_value">%1$.1fx</string>
-    <string name="settings_core_audio_backend_label">音訊後端</string>
-    <string name="settings_audio_backend_sdl">SDL</string>
-    <string name="settings_audio_backend_cubeb">Cubeb</string>
     <string name="settings_core_audio_volume_label">音量</string>
     <string name="settings_core_audio_volume_value">%1$d%%</string>
     <string name="settings_core_ngs_enable">啟用 NGS 音訊</string>
-    <string name="settings_core_reload">重新載入核心設定</string>
     <string name="settings_packages_folder">Packages 資料夾</string>
     <string name="settings_change_folder">變更資料夾</string>
     <string name="settings_clear_folder">清除資料夾</string>
@@ -193,19 +183,15 @@
     <string name="settings_help_frame_limit">在不改變模擬 Vita 時序的情況下限制顯示幀數。使用 30 或 45 FPS 可降低耗電量與發熱。</string>
     <string name="settings_help_vsync">減少螢幕畫面撕裂，但在某些遊戲中可能會降低效能。\n\n用于提升已经运行良好的游戏的清晰度、缩放或画面稳定性。如果 FPS 下降、手机发热或图形不稳定，请降低或恢复默认。</string>
     <string name="settings_help_resolution">數值越高影像越清晰，但會耗用更多 GPU 效能。\n\n用于提升已经运行良好的游戏的清晰度、缩放或画面稳定性。如果 FPS 下降、手机发热或图形不稳定，请降低或恢复默认。</string>
-    <string name="settings_help_renderer">通常 Vulkan 是最佳選擇。在對 Vulkan 支援較差的裝置上，OpenGL 會有幫助。\n\nVulkan 通常是速度和现代 Android 驱动的最佳选择。只有在 Vulkan 无法启动、图形错误或设备 Vulkan 支持较差时再尝试 OpenGL。</string>
     <string name="settings_help_screen_filter">雙線性 (Bilinear) 可平滑影像。最近鄰 (Nearest) 可保持邊緣銳利。\n\n用于提升已经运行良好的游戏的清晰度、缩放或画面稳定性。如果 FPS 下降、手机发热或图形不稳定，请降低或恢复默认。</string>
     <string name="settings_help_anisotropic">改善傾斜角度下的紋理清晰度，但會消耗效能。\n\n用于提升已经运行良好的游戏的清晰度、缩放或画面稳定性。如果 FPS 下降、手机发热或图形不稳定，请降低或恢复默认。</string>
-    <string name="settings_help_texture_cache">將紋理保留在快取中以減少重複作業。\n\n用于减少首次运行后着色器或纹理造成的卡顿。只有在出现纹理损坏、黑屏或缓存后稳定复现崩溃时才关闭。</string>
     <string name="settings_help_async_pipeline">在背景編譯圖形管線以減少卡頓。\n\n用于减少首次运行后着色器或纹理造成的卡顿。只有在出现纹理损坏、黑屏或缓存后稳定复现崩溃时才关闭。</string>
     <string name="settings_help_shader_compilation_notice">在編譯新著色器時顯示通知。\n\n当你想调整模拟器界面或游戏内系统显示时使用。不需要额外信息或视觉变化时保持默认。</string>
     <string name="settings_help_gamepad_overlay">在未使用實體控制器時顯示螢幕控制項。\n\n用于让触摸或手柄输入更符合你的玩法。如果控制已经正常，请避免随意更改，极端数值可能让瞄准、菜单或触摸功能更难使用。</string>
-    <string name="settings_help_touchpad_cursor">針對使用前置或後置觸控輸入的遊戲顯示觸控游標。\n\n用于让触摸或手柄输入更符合你的玩法。如果控制已经正常，请避免随意更改，极端数值可能让瞄准、菜单或触摸功能更难使用。</string>
     <string name="settings_help_overlay_scale">變更螢幕控制項的大小。\n\n用于让触摸或手柄输入更符合你的玩法。如果控制已经正常，请避免随意更改，极端数值可能让瞄准、菜单或触摸功能更难使用。</string>
     <string name="settings_help_overlay_opacity">變更螢幕控制項的透明度。\n\n用于让触摸或手柄输入更符合你的玩法。如果控制已经正常，请避免随意更改，极端数值可能让瞄准、菜单或触摸功能更难使用。</string>
     <string name="settings_help_disable_motion">關閉裝置的動態控制。\n\n用于让触摸或手柄输入更符合你的玩法。如果控制已经正常，请避免随意更改，极端数值可能让瞄准、菜单或触摸功能更难使用。</string>
     <string name="settings_help_analog_multiplier">變更類比搖桿靈敏度。\n\n用于让触摸或手柄输入更符合你的玩法。如果控制已经正常，请避免随意更改，极端数值可能让瞄准、菜单或触摸功能更难使用。</string>
-    <string name="settings_help_audio_backend">切換音訊輸出引擎。\n\n当某个游戏声音过大、过小、延迟、失真或缺失时使用。如果声音正常，请保持默认，因为更改音频路径可能增加延迟或爆音。</string>
     <string name="settings_help_audio_volume">調整模擬器音量。\n\n当某个游戏声音过大、过小、延迟、失真或缺失时使用。如果声音正常，请保持默认，因为更改音频路径可能增加延迟或爆音。</string>
     <string name="settings_help_ngs_enable">針對一般遊戲音訊保持啟用 Vita NGS 音訊。\n\n当某个游戏声音过大、过小、延迟、失真或缺失时使用。如果声音正常，请保持默认，因为更改音频路径可能增加延迟或爆音。</string>
     <string name="settings_help_packages_folder">選擇本機 Vita package 檔案所使用的資料夾。\n\n当 Vita 包存放在单独文件夹并希望 EmuCoreV 快速找到它们时使用。请选择稳定文件夹，避免 Android 或清理工具可能删除的临时下载目录。</string>
@@ -214,8 +200,6 @@
     <string name="settings_packages_selected">已選擇：%1$s</string>
     <string name="settings_show_live_area_screen">顯示 LiveArea 畫面</string>
     <string name="settings_help_show_live_area_screen">需要時，在遊戲開始前顯示 LiveArea 畫面。\n\n当你想调整模拟器界面或游戏内系统显示时使用。不需要额外信息或视觉变化时保持默认。</string>
-    <string name="settings_show_info_bar">顯示資訊列</string>
-    <string name="settings_help_show_info_bar">需要時顯示 Vita 系統資訊列。\n\n当你想调整模拟器界面或游戏内系统显示时使用。不需要额外信息或视觉变化时保持默认。</string>
     <string name="settings_app_language">應用程式語言</string>
     <string name="settings_help_app_language">EmuCoreV 介面所使用的語言。\n\n用于让应用或模拟 Vita 的语言匹配你的游戏。若希望 Android 或游戏自动选择，请保持系统/默认。</string>
     <string name="settings_app_language_system">系統預設</string>
@@ -240,11 +224,6 @@
     <string name="settings_help_confirm_button">設定模擬系統所使用的確認按鈕。\n\n用于让触摸或手柄输入更符合你的玩法。如果控制已经正常，请避免随意更改，极端数值可能让瞄准、菜单或触摸功能更难使用。</string>
     <string name="settings_confirm_cross">交叉 (X)</string>
     <string name="settings_confirm_circle">圓圈 (O)</string>
-    <string name="settings_modules_mode">模組模式</string>
-    <string name="settings_help_modules_mode">控制系統模組的載入方式。\n\n当某个游戏存在兼容性问题、缺少系统行为或加载异常时使用。若游戏已经能正常启动和游玩，请保持默认值，因为修改可能带来新的问题。</string>
-    <string name="settings_modules_mode_automatic">自動</string>
-    <string name="settings_modules_mode_auto_manual">自動 + 手動</string>
-    <string name="settings_modules_mode_manual">手動</string>
     <string name="settings_shader_cache">著色器快取</string>
     <string name="settings_help_shader_cache">跨執行緒保留已編譯的著色器以減少卡頓。\n\n用于减少首次运行后着色器或纹理造成的卡顿。只有在出现纹理损坏、黑屏或缓存后稳定复现崩溃时才关闭。</string>
     <string name="settings_import_textures">匯入紋理</string>
@@ -283,7 +262,6 @@
     <string name="settings_gpu_driver_status_active">已选择自定义驱动：%1$s</string>
     <string name="settings_gpu_driver_status_active_desc">已为 Vulkan 选择。尚未确认当前运行的驱动。</string>
     <string name="settings_gpu_driver_status_renderer">已選擇自訂驅動程式，但渲染器為 %1$s</string>
-    <string name="settings_gpu_driver_status_renderer_desc">自訂 GPU 驅動程式僅適用於 Vulkan。請將渲染器切換至 Vulkan 以使用此驅動程式。</string>
     <string name="settings_gpu_driver_status_broken">驅動程式壓縮檔不完整：找不到 %1$s</string>
     <string name="settings_gpu_driver_status_broken_desc">存在驅動程式中繼資料，但缺少 Vulkan 函式庫。請重新安裝驅動程式。</string>
     <string name="settings_log_active_shaders">記錄使用中的著色器</string>
@@ -292,8 +270,6 @@
     <string name="settings_help_compatibility_warnings">從執行環境記錄相容性警告。\n\n仅在收集日志或诊断问题时使用。游玩时请关闭，因为调试功能可能降低性能、产生大量日志或显示开发用画面。</string>
     <string name="settings_archive_install_log">存檔安裝記錄</string>
     <string name="settings_help_archive_install_log">在內容安裝期間新增更詳細的記錄。\n\n仅在收集日志或诊断问题时使用。游玩时请关闭，因为调试功能可能降低性能、产生大量日志或显示开发用画面。</string>
-    <string name="settings_color_surface_debug">表面顏色除錯 (Color surface debug)</string>
-    <string name="settings_help_color_surface_debug">突顯表面以進行圖形除錯。\n\n仅在收集日志或诊断问题时使用。游玩时请关闭，因为调试功能可能降低性能、产生大量日志或显示开发用画面。</string>
     <string name="settings_discord_rich_presence">Discord 豐富狀態 (Rich presence)</string>
     <string name="settings_help_discord_rich_presence">在可用時允許整合 Discord 狀態。\n\n当你想调整模拟器界面或游戏内系统显示时使用。不需要额外信息或视觉变化时保持默认。</string>
     <string name="settings_check_for_updates">檢查更新</string>
@@ -441,7 +417,6 @@
     <string name="emulation_menu_resolution_value">%1$.1fx 渲染比例</string>
     <string name="settings_resolution_multiplier">解析度倍率</string>
     <string name="settings_stretch_display_area">延展顯示區域</string>
-    <string name="settings_vsync">垂直同步</string>
     <string name="settings_pstv_mode">PSTV 模式</string><string name="settings_app_language_spanish">西班牙语</string>
     <string name="settings_app_language_french">法语</string>
     <string name="settings_app_language_german">德语</string>
@@ -873,8 +848,6 @@
     <string name="profile_forgot_password">忘记密码？</string>
     <string name="profile_password_reset_email_required">请先输入您的电子邮件地址。</string>
     <string name="profile_password_reset_sent">密码重置电子邮件已发送。请检查您的收件箱。</string>
-    <string name="settings_use_angle">图形修复 (ANGLE)</string>
-    <string name="settings_help_use_angle">修复使用 OpenGL 渲染器的游戏的图形问题。如果您在游戏过程中遇到图形闪烁、黑屏或崩溃，请开启此选项。推荐大多数现代 Android 设备使用。</string>
     <string name="settings_tab_customization">个性化</string>
     <string name="customization_preview_title">预览</string>
     <string name="customization_preview_subtitle">为你定制的游戏库</string>
@@ -1453,7 +1426,6 @@
     <string name="savestate_unsupported_version">由旧版本创建 — 无法载入</string>
     <string name="native_ui_saves_unsupported">由旧版本创建 — 无法载入</string>
     <string name="emulation_savestate_other_version_boot_toast">快速存档由其他版本的应用创建，无法载入。游戏将正常启动；文件已保留。</string>
-    <string name="emulation_savestate_vulkan_only">存档状态需要 Vulkan 渲染器</string>
     <string name="emulation_savestate_refused_no_game">当前没有运行的游戏，无法保存状态</string>
     <string name="emulation_savestate_refused_exiting">游戏正在关闭，请稍后再试</string>
     <string name="emulation_savestate_refused_loading">游戏仍在加载，请稍后再试</string>
@@ -1649,7 +1621,6 @@
     <string name="rear_touch_zone_top">上半部分</string>
     <string name="rear_touch_zone_bottom">下半部分</string>
     <string name="rear_touch_zone_center">中央</string>
-    <string name="emulation_menu_resolution_vulkan_only">仅限 Vulkan</string>
     <string name="emulation_menu_resolution_applying">正在应用分辨率…</string>
     <string name="settings_gpu_driver_status_missing_selection">所选驱动不可用：%1$s</string>
     <string name="settings_gpu_driver_status_incompatible_selection">所选驱动与此 GPU 不兼容。</string>
@@ -2153,4 +2124,23 @@
     <string name="guest_transfer_speed">%1$s/秒</string>
     <string name="guest_transfer_time_left">剩余 %1$s</string>
     <string name="guest_transfer_unsupported">不支持此内容类型</string>
+    <string name="native_ui_set_standby_auto">自动进入待命模式</string>
+    <string name="native_ui_set_wifi_settings">Wi-Fi设定</string>
+    <string name="native_ui_set_wifi">Wi-Fi</string>
+    <string name="native_ui_set_save_ap_auto">自动保存接入点</string>
+    <string name="native_ui_set_inet_test">互联网连接测试</string>
+    <string name="native_ui_set_inet_status">互联网连接状态</string>
+    <string name="native_ui_set_wireless_controllers">无线控制器</string>
+    <string name="native_ui_set_enable_vibration">启动震动</string>
+    <string name="native_ui_set_bt_devices">Bluetooth®设备</string>
+    <string name="native_ui_set_bt">Bluetooth®功能</string>
+    <string name="native_ui_set_bt_mic">优先使用Bluetooth®设备的麦克风。</string>
+    <string name="native_ui_set_external_keyboard">外接键盘</string>
+    <string name="native_ui_set_type">类型</string>
+    <string name="native_ui_set_screen_lock">画面锁定</string>
+    <string name="native_ui_set_require_passcode">解锁时确认通行码。</string>
+    <string name="native_ui_set_change_passcode">变更通行码</string>
+    <string name="native_ui_set_signup">注册</string>
+    <string name="native_ui_set_edition_suffix" translatable="false">EmuCoreV Edition</string>
+    <string name="native_ui_clear_all">全部清除</string>
 </resources>

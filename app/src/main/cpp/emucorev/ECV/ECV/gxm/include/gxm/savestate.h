@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <gxm/default_uniform_reservation.h>
 #include <gxm/state.h>
 #include <gxm/types.h>
 #include <mem/ptr.h>
@@ -47,7 +48,9 @@ struct ContextSnapshot {
     uint32_t command_allocator_size = 0;
     Address alloc_space_start = 0;
     uint32_t pending_first = 0, pending_last = 0;
-    bool was_vert_default_uniform_reserved = false, was_frag_default_uniform_reserved = false;
+    // default uniform ring reservation state (gxm/default_uniform_reservation.h). Saved as the two "reserved" booleans (older
+    // saves: reserved at the ring cursor) plus the GXMR extension (state 2 / 3 and the reserved offsets)
+    DefaultUniformReservation vertex_reservation, fragment_reservation;
     // renderer::Context::yuv_profile: sceGxmSetYuvProfile per [program type][CSC slot] (engine 20)
     uint8_t yuv_profile[2][2] = { { 0, 2 }, { 0, 2 } };
     std::vector<DeferredListSnapshot> deferred_lists;
@@ -80,6 +83,7 @@ struct FragmentProgramSnapshot {
     bool has_blend = false;
     SceGxmBlendInfo blend{};
     bool is_mask_update = false;
+    Address patcher = 0;
     uint32_t reference_count = 1;
 };
 
@@ -90,6 +94,7 @@ struct VertexProgramSnapshot {
     std::vector<SceGxmVertexAttribute> attributes;
     std::vector<SceGxmVertexStream> streams;
     uint64_t key_hash = 0;
+    Address patcher = 0;
     uint32_t reference_count = 1;
 };
 
@@ -134,5 +139,8 @@ void restore_render_targets(EmuEnvState &emuenv, const std::vector<RenderTargetS
 void restore_fragment_programs(EmuEnvState &emuenv, const std::vector<FragmentProgramSnapshot> &snapshots);
 void restore_vertex_programs(EmuEnvState &emuenv, const std::vector<VertexProgramSnapshot> &snapshots);
 void restore_shader_patchers(EmuEnvState &emuenv, const std::vector<ShaderPatcherSnapshot> &snapshots);
+// Refill the shader patcher program caches from the restored programs, so a program the game creates again after the load is
+// found (reference count +1) instead of being created a second time. Run after patchers and programs are restored.
+void rebuild_shader_patcher_caches(EmuEnvState &emuenv, const std::vector<FragmentProgramSnapshot> &fragments, const std::vector<VertexProgramSnapshot> &vertices);
 
 } // namespace gxm

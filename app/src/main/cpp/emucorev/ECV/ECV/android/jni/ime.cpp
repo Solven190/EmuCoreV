@@ -15,18 +15,16 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
-#include "android_state.h"
+#include <session/session.h>
+#include <util/android_jni.h>
+#include <session/ime_control.h>
 
 #include <dialog/state.h>
 #include <ime/keyboard.h>
 #include <ime/state.h>
-#include <SDL3/SDL_keyboard.h>
-#include <SDL3/SDL_system.h>
 #include <jni.h>
 
 namespace ime {
-
-static SDL_Window *s_window = nullptr;
 
 namespace {
 
@@ -123,20 +121,9 @@ void push_ime_state(JNIEnv *env, jobject activity, jclass clazz, EmuEnvState &em
 
 } // namespace
 
-void set_sdl_window(SDL_Window *window) {
-    s_window = window;
-}
-
 void set_keyboard_active(bool active) {
-    if (s_window) {
-        if (active)
-            SDL_StartTextInput(s_window);
-        else
-            SDL_StopTextInput(s_window);
-    }
-
-    JNIEnv *env = reinterpret_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
-    jobject activity = reinterpret_cast<jobject>(SDL_GetAndroidActivity());
+    JNIEnv *env = reinterpret_cast<JNIEnv *>(ecv::android_jni::env());
+    jobject activity = reinterpret_cast<jobject>(ecv::android_jni::context());
     if (!env || !activity)
         return;
 
@@ -154,7 +141,7 @@ void set_keyboard_active(bool active) {
         clear_callback_exception(env);
     }
 
-    auto *emuenv = get_emuenv();
+    auto *emuenv = ecv::session().emuenv();
     if (emuenv)
         push_ime_state(env, activity, clazz, *emuenv);
     else
@@ -165,13 +152,13 @@ void set_keyboard_active(bool active) {
 }
 
 void notify_ime_state_changed() {
-    JNIEnv *env = reinterpret_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
-    jobject activity = reinterpret_cast<jobject>(SDL_GetAndroidActivity());
+    JNIEnv *env = reinterpret_cast<JNIEnv *>(ecv::android_jni::env());
+    jobject activity = reinterpret_cast<jobject>(ecv::android_jni::context());
     if (!env || !activity)
         return;
 
     jclass clazz = env->GetObjectClass(activity);
-    auto *emuenv = get_emuenv();
+    auto *emuenv = ecv::session().emuenv();
     if (clazz) {
         if (emuenv)
             push_ime_state(env, activity, clazz, *emuenv);

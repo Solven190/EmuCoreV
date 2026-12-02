@@ -68,7 +68,8 @@ static bool is_depth_stencil_compatible_format(SceGxmTextureBaseFormat format, b
 
 VKTextureCache::VKTextureCache(VKState &state)
     : state(state)
-    , yuv_converter(state) {}
+    , yuv_converter(state)
+    , tex_decoder(state) {}
 
 uint64_t VKTextureCache::release_all_cached_textures() {
     uint64_t freed = 0;
@@ -332,6 +333,7 @@ void VKTextureCache::cleanup() {
         }
     }
     yuv_converter.cleanup();
+    tex_decoder.cleanup();
 
     for (auto &sampler : samplers)
         state.device.destroy(sampler);
@@ -403,6 +405,25 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
 #endif
     bool is_vertex = index >= SCE_GXM_MAX_TEXTURE_UNITS;
 
+    // A CPU transfer that check_for_surface deferred (its source is a GPU surface) runs on the wait thread behind the write-back of that
+    // source. This texture is read from guest memory right here on the render thread: without waiting it would read the bytes the
+    // transfer is about to replace (Jak 3 copies the scene into a texture every frame and draws it right after: the post-process read
+    // the previous frame's copy and fed its own output back, the stripes).
+    // The pixels of such a transfer taken from a GPU surface exist as an image already (retrieve_transfer_snapshot): a texture bound from
+    // exactly them samples it and does not wait.
+    std::optional<TextureLookupResult> lookup_result = std::nullopt;
+    const bool texture_is_cube = texture.texture_type() == SCE_GXM_TEXTURE_CUBE || texture.texture_type() == SCE_GXM_TEXTURE_CUBE_ARBITRARY;
+    if (context.state.surface_cache.has_transfer_snapshots() && !texture_is_cube)
+        lookup_result = context.state.surface_cache.retrieve_transfer_snapshot(texture);
+    const auto wait_for_pending_transfers = [&]() {
+#if ECV_LAB_PROF
+        const ecv::oracle::prof::Timer prof_wait_timer(ecv::oracle::prof::C_tex_wait_ns);
+#endif
+        const Address texture_address = texture.data_addr << 2;
+        const uint32_t texture_bytes = std::max<uint32_t>(gxm::texture_size_first_mip(texture), 1);
+        context.state.surface_cache.wait_pending_transfer_writes(texture_address, static_cast<Address>(std::min<uint64_t>(static_cast<uint64_t>(texture_address) + texture_bytes, std::numeric_limits<Address>::max())));
+    };
+
     const SceGxmTextureFormat format = gxm::get_format(texture);
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(format);
     if (gxm::is_paletted_format(base_format) && texture.palette_addr == 0) {
@@ -417,15 +438,18 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
         context.shader_hints.fragment_textures[index] = format;
     }
 
-    std::optional<TextureLookupResult> lookup_result = std::nullopt;
-
     SceGxmColorBaseFormat format_target_of_texture;
 
     // surface-cache views are always 2D, so a cube texture must skip it or the shader samples a cube sampler through a 2D view
-    const bool texture_is_cube = texture.texture_type() == SCE_GXM_TEXTURE_CUBE || texture.texture_type() == SCE_GXM_TEXTURE_CUBE_ARBITRARY;
-
+#if ECV_LAB_PROF
+    std::optional<ecv::oracle::prof::Timer> prof_lookup_timer(std::in_place, ecv::oracle::prof::C_tex_lookup_ns);
+#endif
     bool color_convertible = renderer::texture::convert_base_texture_format_to_base_color_format(base_format, format_target_of_texture);
-    if (color_convertible && !texture_is_cube) {
+    // A colour surface written after the transfers still queued over the texture's bytes shows what the guest sees: no wait. Any other
+    // texture is read from guest memory (or a surface a transfer may have overwritten): behind those transfers.
+    if (!lookup_result.has_value() && !(color_convertible && !texture_is_cube && context.state.surface_cache.color_surface_newer_than_pending_transfers(texture, format_target_of_texture)))
+        wait_for_pending_transfers();
+    if (!lookup_result.has_value() && color_convertible && !texture_is_cube) {
         // try to retrieve it from the color surface cache
         lookup_result = context.state.surface_cache.retrieve_color_surface_as_texture(texture, format_target_of_texture);
     }
@@ -433,8 +457,14 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
 #if ECV_ORACLE
     const bool oracle_color_hit = lookup_result.has_value();
 #endif
+    // the surface did not serve it (a CPU write made it stale, or none matches): guest memory is read, so wait for the transfers
+    // that were skipped above (no-op when already waited)
+    if (!lookup_result.has_value())
+        wait_for_pending_transfers();
 #if ECV_LAB_PROF
     const bool prof_color_hit = lookup_result.has_value();
+    prof_lookup_timer.reset();
+    const ecv::oracle::prof::Timer prof_bind_timer(ecv::oracle::prof::C_tex_bind_ns);
 #endif
     bool is_depth_surface = false;
     if (!lookup_result.has_value() && !texture_is_cube && is_depth_stencil_compatible_format(base_format, is_depth_surface)) {
@@ -510,7 +540,7 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
     bool use_previous_buffer = staging_buffer->buffer.buffer && staging_buffer->buffer.mapped_data
         && (current_scene_timestamp == staging_buffer->scene_timestamp)
         && staging_buffer->used_so_far <= staging_buffer->buffer.size
-        && (staging_buffer->buffer.size - staging_buffer->used_so_far) >= current_texture->memory_needed;
+        && (staging_buffer->buffer.size - staging_buffer->used_so_far) >= current_texture->staging_needed;
 
     if (!use_previous_buffer) {
         staging_idx = (staging_idx + 1) % NB_TEXTURE_STAGING_BUFFERS;
@@ -587,13 +617,14 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
         staging_buffer->used_so_far = 0;
 
         if (texmem::staging_needs_realloc(staging_buffer->buffer.buffer && staging_buffer->buffer.mapped_data,
-                static_cast<uint32_t>(staging_buffer->buffer.size), current_texture->memory_needed)) {
+                static_cast<uint32_t>(staging_buffer->buffer.size), current_texture->staging_needed)) {
             // too small, or an oversized buffer an ordinary upload fits a chunk again (persistent staging stays bounded)
             // destroy the previous one if there is, no need to defer destroy it as we know it is no longer being used
             staging_buffer->buffer.destroy();
 
-            staging_buffer->buffer.size = texmem::staging_size_for(current_texture->memory_needed);
-            staging_buffer->buffer.init_buffer(vk::BufferUsageFlagBits::eTransferSrc, vkutil::vma_mapped_alloc);
+            staging_buffer->buffer.size = texmem::staging_size_for(current_texture->staging_needed);
+            // the storage buffer usage lets the texture decode compute shaders read the guest bytes and write the pixels next to them
+            staging_buffer->buffer.init_buffer(vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eStorageBuffer, vkutil::vma_mapped_alloc);
         }
     }
 
@@ -621,7 +652,6 @@ bool VKTextureCache::init(const fs::path &texture_folder, const std::string_view
     const size_t max_sampler_used = std::min(state.physical_device_properties.limits.maxSamplerAllocationCount / 2, 512U);
 
     TextureCache::init(texture_folder, game_id, max_sampler_used);
-    backend = Backend::Vulkan;
 
     samplers.resize(max_sampler_used);
 
@@ -655,6 +685,7 @@ bool VKTextureCache::init(const fs::path &texture_folder, const std::string_view
     support_astc = static_cast<bool>(astc_support.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImage);
 
     yuv_converter.init();
+    tex_decoder.prepare();
 
     return true;
 }
@@ -806,9 +837,23 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
         // using mips, the overall memory needed will be 4/3 of the base memory
         // round up to 3/2
         memory_needed += memory_needed / 2;
-    if (is_cube)
+    // the GPU decodes stage the guest bytes next to the converted pixels: the staging buffer needs more than the image
+    uint32_t staging_needed = memory_needed;
+    if (gxm::is_pvrt_format(base_format))
+        // the compressed bytes are at most 1/8 of the RGBA8 pixels
+        staging_needed += memory_needed / 4;
+    else if (gxm::is_bcn_format(base_format)
+        || (gxm_texture.texture_type() != SCE_GXM_TEXTURE_LINEAR && gxm_texture.texture_type() != SCE_GXM_TEXTURE_LINEAR_STRIDED)
+        || gxm::is_paletted_format(base_format) || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8 || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8
+        || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5)
+        // a copy / conversion of the guest bytes (BCn blocks, swizzled / tiled layouts, palette, RGB8, A1R5G5B5)
+        staging_needed += memory_needed;
+    if (is_cube) {
         memory_needed *= 6;
+        staging_needed *= 6;
+    }
     current_texture->memory_needed = align(memory_needed, 16);
+    current_texture->staging_needed = align(staging_needed, 16);
     vkutil::Image &image = current_texture->texture;
 
     // the slot's previous image (cache full, reconfigure) is retired: destroyed once the GPU completed every submit that reads it
@@ -863,27 +908,6 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
 }
 
 // add an alpha channel to u8u8u8 textures
-static void *add_alpha_channel(const void *pixels, const uint32_t width, const uint32_t height, std::vector<uint8_t> &data) {
-    data.resize(width * height * 4);
-
-    const uint8_t *src = static_cast<const uint8_t *>(pixels);
-    uint8_t *dst = data.data();
-    for (uint32_t y = 0; y < height; y++) {
-        for (uint32_t x = 0; x < width; x++) {
-            dst[0] = src[0];
-            dst[1] = src[1];
-            dst[2] = src[2];
-            // set 1.0 as the alpha channel
-            dst[3] = 255;
-
-            src += 3;
-            dst += 4;
-        }
-    }
-
-    return data.data();
-}
-
 void VKTextureCache::upload_texture_impl(SceGxmTextureBaseFormat base_format, uint32_t width, uint32_t height,
     uint32_t mip_index, const void *pixels, int face, uint32_t pixels_per_stride) {
     if (!is_texture_transfer_ready)
@@ -899,11 +923,6 @@ void VKTextureCache::upload_texture_impl(SceGxmTextureBaseFormat base_format, ui
         pixels_per_stride = width;
 
     const void *text_data = pixels;
-    std::vector<uint8_t> temp_data;
-    if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8 || base_format == SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8) {
-        text_data = add_alpha_channel(pixels, pixels_per_stride, height, temp_data);
-        base_format = (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8) ? SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8 : SCE_GXM_TEXTURE_BASE_FORMAT_S8S8S8S8;
-    }
 
     vk::DeviceSize upload_size;
     uint32_t buffer_height = height;
@@ -948,6 +967,21 @@ void VKTextureCache::upload_texture_impl(SceGxmTextureBaseFormat base_format, ui
     };
     cmd_buffer.copyBufferToImage(staging_buffer.buffer.buffer, image.image, vk::ImageLayout::eTransferDstOptimal, region);
     staging_buffer.used_so_far += upload_size;
+}
+
+bool VKTextureCache::upload_pvrtc_gpu(SceGxmTextureBaseFormat base_format, const uint8_t *src, uint32_t stored_bytes, uint32_t width, uint32_t memory_height,
+    uint32_t image_width, uint32_t upload_height, uint32_t mip_index, int face) {
+    return tex_decoder.decode_pvrtc(*this, base_format, src, stored_bytes, width, memory_height, image_width, upload_height, mip_index, face);
+}
+
+bool VKTextureCache::upload_bc_gpu(SceGxmTextureBaseFormat base_format, const uint8_t *src, uint32_t stored_bytes, uint32_t width, uint32_t memory_height,
+    uint32_t image_width, uint32_t upload_height, uint32_t mip_index, int face, bool swizzled, bool decode) {
+    return tex_decoder.decode_bc(*this, base_format, src, stored_bytes, width, memory_height, image_width, upload_height, mip_index, face, swizzled, decode);
+}
+
+bool VKTextureCache::upload_gather_gpu(const uint8_t *src, uint32_t stored_bytes, const uint32_t *palette, uint32_t palette_bytes, uint32_t width, uint32_t memory_height,
+    uint32_t image_width, uint32_t upload_height, uint32_t mip_index, int face, uint32_t layout, uint32_t op, uint32_t texel_bytes) {
+    return tex_decoder.decode_gather(*this, src, stored_bytes, palette, palette_bytes, width, memory_height, image_width, upload_height, mip_index, face, layout, op, texel_bytes);
 }
 
 void VKTextureCache::upload_done() {
@@ -1111,6 +1145,7 @@ void VKTextureCache::import_configure_impl(SceGxmTextureBaseFormat base_format, 
     current_texture->is_cube = is_cube;
     if (is_cube)
         current_texture->memory_needed *= 6;
+    current_texture->staging_needed = current_texture->memory_needed;
 
     vkutil::Image &image = current_texture->texture;
     // the previous image is retired (destroyed once the GPU is done with it)

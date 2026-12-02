@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <renderer/gpu_event.h>
 #include <renderer/vulkan/types.h>
 
 #include <renderer/vulkan/functions.h>
@@ -37,6 +38,7 @@
 
 #if ECV_ORACLE
 #include <ecv_frame_capture.h> // oracle: GXM frame capture (debug builds only)
+#include <ecv_read_watch.h> // oracle: guest memory read/write watch (debug builds only)
 #endif
 #if ECV_LAB_PROF
 #include <ecv_prof.h> // lab recorder (debug builds and the host replay only)
@@ -58,7 +60,7 @@ namespace renderer::vulkan {
 // The GPU has finished the scene: add the slot results up per entry and write the entries into the guest buffer.
 // The same path with and without memory mapping (no copy into mapped memory is needed).
 static void resolve_visibility(const MemState &mem, VisibilityResolve &resolve) {
-    const auto values = visibility::resolve(resolve.activations, static_cast<const uint32_t *>(resolve.staging.mapped_data));
+    const auto values = visibility::resolve(resolve.activations, static_cast<const uint32_t *>(resolve.staging.mapped_data), resolve.assumed_visible);
     {
         const std::shared_lock<std::shared_mutex> transition_lock(mem.external_transition_mutex);
         renderer::vulkan::surface_sync_internal_write = true;
@@ -67,6 +69,9 @@ static void resolve_visibility(const MemState &mem, VisibilityResolve &resolve) 
             if (address + sizeof(uint32_t) > std::numeric_limits<Address>::max() || !is_valid_addr_range(mem, static_cast<Address>(address), static_cast<Address>(address + sizeof(uint32_t))))
                 continue;
             *Ptr<uint32_t>(static_cast<Address>(address)).get(mem) = v.value;
+#if ECV_ORACLE
+            ecv::oracle::rw::on_resolve(static_cast<uint32_t>(address), v.value, v.entry);
+#endif
         }
         renderer::vulkan::surface_sync_internal_write = false;
     }
@@ -163,6 +168,7 @@ void VKContext::wait_thread_body(const MemState &mem) {
                                // unlocking before a notify should be faster
                                lock.unlock();
                                state.notification_ready.notify_all();
+                               gpu_event_gate().signal();
                            }
                        },
                        [&](FrameDoneRequest &request) {
@@ -1329,12 +1335,16 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
             resolve->address = vb.address;
             resolve->activations = std::move(vb.scene.activations);
             vb.scene.activations.clear();
-            resolve->staging.size = static_cast<vk::DeviceSize>(slots) * sizeof(uint32_t);
-            resolve->staging.init_buffer(vk::BufferUsageFlagBits::eTransferDst, vkutil::vma_readback_alloc);
+            resolve->assumed_visible = std::move(vb.scene.assumed_visible);
+            vb.scene.assumed_visible.clear();
+            if (slots > 0) {
+                resolve->staging.size = static_cast<vk::DeviceSize>(slots) * sizeof(uint32_t);
+                resolve->staging.init_buffer(vk::BufferUsageFlagBits::eTransferDst, vkutil::vma_readback_alloc);
 
-            prerender_cmd.resetQueryPool(vb.query_pool, 0, slots);
-            // TODO: this will be wrong with upscaling enabled and precise mode set
-            render_cmd.copyQueryPoolResults(vb.query_pool, 0, slots, resolve->staging.buffer, 0, sizeof(uint32_t), vk::QueryResultFlagBits::eWait);
+                prerender_cmd.resetQueryPool(vb.query_pool, 0, slots);
+                // TODO: this will be wrong with upscaling enabled and precise mode set
+                render_cmd.copyQueryPoolResults(vb.query_pool, 0, slots, resolve->staging.buffer, 0, sizeof(uint32_t), vk::QueryResultFlagBits::eWait);
+            }
             pending_visibility.push_back(std::move(resolve));
         }
         visibility_max_used_idx = -1;
@@ -1351,7 +1361,7 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
     // remember which part of the colour surface this scene's draws could have touched (for write-back bounds)
     state.surface_cache.note_scene_draw_rect(draw_rect_x0, draw_rect_y0, draw_rect_x1, draw_rect_y1);
     ColorSurfaceCacheInfo *surface_info = nullptr;
-    if (state.features.enable_memory_mapping && !state.disable_surface_sync && submit)
+    if (state.features.enable_memory_mapping && submit)
         surface_info = state.surface_cache.perform_surface_sync();
 
     if (state.features.enable_memory_mapping && submit) {

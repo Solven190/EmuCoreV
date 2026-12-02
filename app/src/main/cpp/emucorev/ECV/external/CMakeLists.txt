@@ -67,9 +67,6 @@ target_include_directories(ddspp INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/ddspp")
 add_library(cppcommon STATIC CppCommon/source/cpu.cpp CppCommon/source/environment.cpp)
 target_include_directories(cppcommon PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/CppCommon")
 
-add_library(glad STATIC "${CMAKE_CURRENT_SOURCE_DIR}/glad/src/glad.c")
-target_include_directories(glad PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/glad/include")
-
 add_library(googletest STATIC googletest/googletest/src/gtest_main.cc googletest/googletest/src/gtest-all.cc)
 target_include_directories(googletest PUBLIC googletest/googletest/include)
 target_include_directories(googletest PRIVATE googletest/googletest)
@@ -82,30 +79,6 @@ add_subdirectory(libfat16)
 
 add_library(miniz STATIC miniz/miniz.c miniz/miniz.h)
 target_include_directories(miniz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/miniz")
-
-add_subdirectory(sdl)
-
-# Cubeb setup, from https://github.com/RPCS3/rpcs3/blob/master/3rdparty/cubeb/CMakeLists.txt
-set(BUILD_SHARED_LIBS FALSE CACHE BOOL "Don't build shared libs")
-set(BUILD_TESTS FALSE CACHE BOOL "Don't build tests")
-set(BUILD_RUST_LIBS FALSE CACHE BOOL "Don't build rust libs")
-set(BUILD_TOOLS FALSE CACHE BOOL "Don't build tools")
-set(BUNDLE_SPEEX TRUE CACHE BOOL "Bundle the speex library")
-set(LAZY_LOAD_LIBS TRUE CACHE BOOL "Lazily load shared libraries")
-set(USE_SANITIZERS FALSE CACHE BOOL "Dont't use sanitizers")
-
-add_subdirectory(cubeb EXCLUDE_FROM_ALL)
-
-if (ARCHITECTURE STREQUAL "arm64")
-	target_compile_definitions(speex PUBLIC
-		#_USE_NEON
-	)
-elseif (ARCHITECTURE STREQUAL "x86_64")
-	target_compile_definitions(speex PUBLIC
-		_USE_SSE
-		_USE_SSE2
-	)
-endif ()
 
 if(ANDROID)
 	if(ARCHITECTURE STREQUAL "arm64")
@@ -201,17 +174,6 @@ option(ENABLE_HLSL "Enables HLSL input support" OFF)
 option(GLSLANG_TESTS "Enable glslang testing" OFF)
 option(ENABLE_OPT "Enables spirv-opt capability if present" OFF)
 add_subdirectory(glslang)
-
-option(SPIRV_CROSS_CLI "Build the CLI binary. Requires SPIRV_CROSS_STATIC." OFF)
-option(SPIRV_CROSS_ENABLE_TESTS "Enable SPIRV-Cross tests." OFF)
-option(SPIRV_CROSS_ENABLE_HLSL "Enable HLSL target support." OFF)
-option(SPIRV_CROSS_ENABLE_MSL "Enable MSL target support." OFF)
-option(SPIRV_CROSS_ENABLE_CPP "Enable C++ target support." OFF)
-option(SPIRV_CROSS_ENABLE_REFLECT "Enable JSON reflection target support." OFF)
-option(SPIRV_CROSS_ENABLE_C_API "Enable C API wrapper support in static library." OFF)
-option(SPIRV_CROSS_ENABLE_UTIL "Enable util module support." OFF)
-option(SPIRV_CROSS_SKIP_INSTALL "Skips installation targets." ON)
-add_subdirectory(SPIRV-Cross)
 
 add_library(dlmalloc STATIC "${CMAKE_CURRENT_SOURCE_DIR}/dlmalloc/dlmalloc.cc")
 target_include_directories(dlmalloc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/dlmalloc")

@@ -179,12 +179,11 @@ internal object AnalyticsDimensions {
 
     fun renderer(value: String): String = when (value.lowercase()) {
         "vulkan" -> "vulkan"
-        "opengl" -> "opengl"
         else -> "unknown"
     }
 
     fun audioBackend(value: String): String = when (value.lowercase()) {
-        "sdl" -> "sdl"
+        "sdl", "aaudio" -> "aaudio"
         "cubeb" -> "cubeb"
         else -> "unknown"
     }

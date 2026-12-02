@@ -39,6 +39,7 @@
 #if ECV_ORACLE
 #include <ecv_frame_capture.h> // oracle: GXM frame capture (debug builds only)
 #include <ecv_lab.h> // oracle: lab launch perf hooks (debug builds only)
+#include <ecv_read_watch.h> // oracle: guest memory read/write watch (debug builds only)
 #endif
 #if ECV_LAB_PROF
 #include <cstring>
@@ -245,10 +246,6 @@ void process_batches(renderer::State &state, const FeatureState &features, MemSt
             if (state.context == nullptr)
                 return;
 
-            // keep the old behavior for opengl with vsync as it looks like the new one causes some issues
-            if (state.current_backend == Backend::OpenGL && config.current_config.v_sync)
-                return;
-
             renderer::SyncWaitResult wait_result = renderer::SyncWaitResult::TimedOut;
             if (cmd_list)
                 wait_result = wait_cmd(mem, *cmd_list);
@@ -453,6 +450,7 @@ static void render_loop_body(renderer::State &state, DisplayState &display, GxmS
         state.async_flip_requested.store(false, std::memory_order_relaxed);
 #if ECV_ORACLE
         ecv::oracle::fcap::frame_end(state, display, mem);
+        ecv::oracle::rw::on_render_frame();
 #endif
 #if ECV_LAB_PROF
         if (ecv::oracle::prof::armed_or_recording()) {
