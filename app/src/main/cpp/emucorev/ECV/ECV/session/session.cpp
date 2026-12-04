@@ -28,6 +28,9 @@
 #include <hostio/hostio.h>
 #include <renderer/functions.h>
 #include <util/log.h>
+#if ECV_ORACLE
+#include <ecv_lab.h> // oracle: lab launch hooks (debug builds only)
+#endif
 
 
 #include <cstdlib>
@@ -142,13 +145,8 @@ bool Session::init(const fs::path &storage_path, const fs::path &vita_path) {
 
 
 bool Session::request_stop() {
-    if (!controller_ || !controller_->has_active_session())
-        return false;
-
-    hostio::Event quit;
-    quit.type = hostio::EventType::Quit;
-    hostio::post(std::move(quit));
-    return true;
+    // Accepted only while a run is alive: a quit that finds no run must not wait in the queue for the next game.
+    return hostio::request_quit();
 }
 
 void Session::set_background(bool background) {
@@ -167,6 +165,10 @@ void Session::register_state_frame_readiness(renderer::State &state) {
             LOG_WARN("state frame {} generation {}: shell not reachable, will retry", ready ? "ready" : "pending", generation);
             return false;
         }
+#if ECV_ORACLE
+        if (ready)
+            ecv::oracle::lab::game_shown();
+#endif
         const bool delivered = host->on_state_frame(generation, ready);
         if (delivered)
             LOG_INFO("state frame {} delivered, generation {}", ready ? "ready" : "pending", generation);

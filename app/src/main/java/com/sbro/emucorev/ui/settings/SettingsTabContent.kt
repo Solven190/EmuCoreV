@@ -307,6 +307,7 @@ private fun GraphicsTab(uiState: SettingsUiState, defaults: VitaCoreConfig, view
         Toggle(stringResource(R.string.settings_core_async_pipeline), stringResource(R.string.settings_help_async_pipeline), uiState.coreConfig.asyncPipelineCompilation, { enabled -> viewModel.updateCoreSettings { it.copy(asyncPipelineCompilation = enabled) } }, { viewModel.updateCoreSettings { it.copy(asyncPipelineCompilation = defaults.asyncPipelineCompilation) } })
         Toggle(stringResource(R.string.settings_shader_cache), stringResource(R.string.settings_help_shader_cache), uiState.coreConfig.shaderCache, { enabled -> viewModel.updateCoreSettings { it.copy(shaderCache = enabled) } }, { viewModel.updateCoreSettings { it.copy(shaderCache = defaults.shaderCache) } })
         Toggle(stringResource(R.string.settings_core_shader_compilation_notice), stringResource(R.string.settings_help_shader_compilation_notice), uiState.coreConfig.showCompileShaders, { enabled -> viewModel.updateCoreSettings { it.copy(showCompileShaders = enabled) } }, { viewModel.updateCoreSettings { it.copy(showCompileShaders = defaults.showCompileShaders) } })
+        Toggle(stringResource(R.string.settings_core_high_accuracy), stringResource(R.string.settings_help_high_accuracy), uiState.coreConfig.highAccuracy, { enabled -> viewModel.updateCoreSettings { it.copy(highAccuracy = enabled) } }, { viewModel.updateCoreSettings { it.copy(highAccuracy = defaults.highAccuracy) } })
         Toggle(stringResource(R.string.settings_core_vsync), stringResource(R.string.settings_help_vsync), uiState.coreConfig.vSync, { enabled -> viewModel.updateCoreSettings { it.copy(vSync = enabled) } }, { viewModel.updateCoreSettings { it.copy(vSync = defaults.vSync) } })
         Toggle(stringResource(R.string.settings_core_stretch_display), stringResource(R.string.settings_help_stretch_display), uiState.coreConfig.stretchDisplayArea, { enabled -> viewModel.updateCoreSettings { it.copy(stretchDisplayArea = enabled) } }, { viewModel.updateCoreSettings { it.copy(stretchDisplayArea = defaults.stretchDisplayArea) } })
         Toggle(stringResource(R.string.settings_import_textures), stringResource(R.string.settings_help_import_textures), uiState.coreConfig.importTextures, { enabled -> viewModel.updateCoreSettings { it.copy(importTextures = enabled) } }, { viewModel.updateCoreSettings { it.copy(importTextures = defaults.importTextures) } })
@@ -867,24 +868,22 @@ private fun MicTestRow(deviceId: Int, gainPercent: Int, permissionGranted: Boole
 @Composable
 private fun SystemTab(uiState: SettingsUiState, defaults: VitaCoreConfig, viewModel: SettingsViewModel) {
     SectionCard(title = stringResource(R.string.settings_tab_system), contentPadding = androidx.compose.foundation.layout.PaddingValues(SettingsSectionContentPadding)) {
-        Chips(stringResource(R.string.settings_frame_limit), stringResource(R.string.settings_help_frame_limit), { viewModel.updateCoreSettings { it.copy(frameLimit = defaults.frameLimit) } }) {
-            FrameLimit.supportedValues.forEach { limit ->
-                FilterChip(
-                    colors = com.sbro.emucorev.ui.common.premiumFilterChipColors(),
-                    shape = neonChipShape(),
-                    selected = uiState.coreConfig.frameLimit == limit,
-                    onClick = { viewModel.updateCoreSettings { it.copy(frameLimit = limit) } },
-                    label = {
-                        Text(
-                            if (limit == FrameLimit.UNLIMITED) {
-                                stringResource(R.string.settings_frame_limit_unlimited)
-                            } else {
-                                "$limit FPS"
-                            }
-                        )
-                    }
-                )
-            }
+        SliderRow(
+            stringResource(R.string.settings_frame_limit),
+            stringResource(R.string.settings_help_frame_limit),
+            if (uiState.coreConfig.frameLimit == FrameLimit.AUTO) {
+                stringResource(R.string.settings_frame_limit_auto)
+            } else {
+                stringResource(R.string.settings_frame_limit_value, FrameLimit.normalize(uiState.coreConfig.frameLimit))
+            },
+            { viewModel.updateCoreSettings { it.copy(frameLimit = defaults.frameLimit) } }
+        ) {
+            SyncedSlider(
+                value = FrameLimit.toSlider(uiState.coreConfig.frameLimit),
+                onValueChange = { value -> viewModel.updateCoreSettings { it.copy(frameLimit = FrameLimit.fromSlider(value)) } },
+                valueRange = FrameLimit.sliderRange,
+                steps = FrameLimit.SLIDER_STEPS
+            )
         }
         Toggle(stringResource(R.string.settings_http_features), stringResource(R.string.settings_help_http_features), uiState.coreConfig.httpEnable, { enabled -> viewModel.updateCoreSettings { it.copy(httpEnable = enabled) } }, { viewModel.updateCoreSettings { it.copy(httpEnable = defaults.httpEnable) } })
         if (CHEATS_ENABLED) {
@@ -1566,9 +1565,9 @@ private fun VibrationTestRow(
                 markSize = 9.dp
             ),
         shape = neonShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 1.dp,
-        shadowElevation = 2.dp,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.62f))
     ) {
         Row(

@@ -23,8 +23,10 @@
 
 enum SceNpBasicError : uint32_t {
     SCE_NP_BASIC_ERROR_INVALID_ARGUMENT = 0x80551d02,
-    // PROVISIONAL: the generic NP codes stand in for the Basic-specific ones (not recovered).
-    SCE_NP_BASIC_ERROR_ALREADY_INITIALIZED = 0x80550001,
+    // Recovered from the NP toolkit of Borderlands 2 (PCSE00383, eboot 0x817E16E0): its init accepts exactly this
+    // sceNpBasicInit result as "already initialised"; any other error code aborts the toolkit init and the game crashes.
+    SCE_NP_BASIC_ERROR_ALREADY_INITIALIZED = 0x80551d05,
+    // PROVISIONAL: the generic NP code stands in for the Basic-specific one (not recovered).
     SCE_NP_BASIC_ERROR_NOT_INITIALIZED = 0x80550002,
 };
 
@@ -103,7 +105,7 @@ EXPORT(int, sceNpBasicGetRequestedFriendRequestEntryCount) {
 
 // The emulator is an offline console: the NP Basic service initialises and keeps its handler, but no
 // event (friends, presence, messages) is ever produced.
-// PROVISIONAL: double-init / not-initialised reuse the generic SCE_NP_ERROR_* codes (Basic-specific values unrecovered).
+// Double init answers SCE_NP_BASIC_ERROR_ALREADY_INITIALIZED (recovered, see the enum); not-initialised is still PROVISIONAL.
 EXPORT(int, sceNpBasicInit) {
     const std::lock_guard<std::mutex> lock(emuenv.np.mutex);
     if (emuenv.np.offline.basic_inited)
@@ -120,9 +122,13 @@ EXPORT(int, sceNpBasicRecordPlaySessionLog) {
     return UNIMPLEMENTED();
 }
 
-// PROVISIONAL signature: (communication config, handler, handler argument).
-EXPORT(int, sceNpBasicRegisterHandler, const void *commConfig, uint32_t handler, uint32_t arg) {
-    if (!commConfig || !handler)
+// Recovered from the call sites of retail titles (the NP init of MotoGP 13): (handler table, optional second
+// argument (the games pass NULL), handler argument). The table is a structure of 8 words, the SDK version
+// 0x02000081 followed by 7 callbacks; it is the first argument, not a communication config. The second argument is
+// not checked (PROVISIONAL: what it selects is not recovered).
+EXPORT(int, sceNpBasicRegisterHandler, uint32_t handler, const void *commConfig, uint32_t arg) {
+    (void)commConfig;
+    if (!handler)
         return RET_ERROR(SCE_NP_BASIC_ERROR_INVALID_ARGUMENT);
     const std::lock_guard<std::mutex> lock(emuenv.np.mutex);
     if (!emuenv.np.offline.basic_inited)

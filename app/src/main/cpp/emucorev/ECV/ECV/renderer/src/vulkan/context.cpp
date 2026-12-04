@@ -107,6 +107,9 @@ void VKContext::wait_thread_body(const MemState &mem) {
         while (!fences.empty()) {
             // timeout so we can check for shutdown
             vk::Result result;
+#if ECV_LAB_PROF
+            ecv::oracle::prof::st::ev(ecv::oracle::prof::st::WT_WAIT_BEGIN, timeline_target, fences.size());
+#endif
             if (timeline_target != 0 && state.submit_timeline) {
                 const vk::SemaphoreWaitInfo wait_info{ .semaphoreCount = 1, .pSemaphores = &state.submit_timeline, .pValues = &timeline_target };
                 result = state.device.waitSemaphoresKHR(wait_info, 100'000'000ULL);
@@ -114,6 +117,9 @@ void VKContext::wait_thread_body(const MemState &mem) {
                 result = state.device.waitForFences(fences, VK_TRUE, 100'000'000ULL);
             }
             if (result == vk::Result::eSuccess) {
+#if ECV_LAB_PROF
+                ecv::oracle::prof::st::ev(ecv::oracle::prof::st::WT_FENCE_DONE, timeline_target, fences.size());
+#endif
                 // don't reset them
                 fences.clear();
                 timeline_target = 0;
@@ -244,6 +250,9 @@ void VKContext::wait_thread_body(const MemState &mem) {
 
                            const std::shared_lock<std::shared_mutex> transition_lock(mem.external_transition_mutex);
                            renderer::subject_done(request.sync, request.timestamp);
+#if ECV_LAB_PROF
+                           ecv::oracle::prof::st::ev(ecv::oracle::prof::st::WT_SYNC_SIGNAL, reinterpret_cast<uint64_t>(request.sync), request.timestamp);
+#endif
                        },
                        [&](CallbackRequest &request) {
                            if (request.wait_for_gpu)
@@ -618,6 +627,46 @@ bool restore_context_scene_checkpoint(VKContext &context, MemState &mem, VKRende
     }
     configure_context_scene(context, mem, rt, features, &snapshot);
     return context.is_recording && !context.in_renderpass;
+}
+
+void VKContext::split_prerender() {
+    FrameObject &frame = state.frame();
+    if (!is_recording || !prerender_cmd)
+        return;
+    if (frame.split_cursor == frame.split_cmds.size()) {
+        vk::CommandBufferAllocateInfo info{ .commandPool = frame.prerender_pool, .commandBufferCount = 1 };
+        frame.split_cmds.push_back(state.device.allocateCommandBuffers(info)[0]);
+    }
+    const vk::CommandBuffer next = frame.split_cmds[frame.split_cursor++];
+
+    prerender_cmd.end();
+    cmdbuffers_to_submit.push_back(prerender_cmd);
+    vk::SubmitInfo submit_info{};
+    submit_info.setCommandBuffers(cmdbuffers_to_submit);
+    uint64_t timeline_value = 0;
+    vk::TimelineSemaphoreSubmitInfo timeline_info{};
+    if (state.submit_timeline) {
+        timeline_value = ++state.submit_counter;
+        timeline_info.signalSemaphoreValueCount = 1;
+        timeline_info.pSignalSemaphoreValues = &timeline_value;
+        submit_info.pNext = &timeline_info;
+        submit_info.signalSemaphoreCount = 1;
+        submit_info.pSignalSemaphores = &state.submit_timeline;
+    }
+    try {
+        state.general_queue.submit(submit_info, nullptr);
+    } catch (const vk::DeviceLostError &) {
+        state.log_device_fault();
+        throw;
+    }
+    cmdbuffers_to_submit.clear();
+    state.wait_submit_if_backpressure(timeline_value);
+    if (timeline_value != 0)
+        state.texture_cache.stamp_staging(timeline_value);
+    prerender_decode_bytes = 0;
+
+    prerender_cmd = next;
+    prerender_cmd.begin(vk::CommandBufferBeginInfo{ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
 }
 
 void VKContext::start_recording(bool first_in_scene) {
@@ -1385,6 +1434,7 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
     // the prerender cmd must be submitted before the render cmd, the pipeline barriers do the rest
     cmdbuffers_to_submit.push_back(prerender_cmd);
     cmdbuffers_to_submit.push_back(render_cmd);
+    prerender_decode_bytes = 0;
 
     render_cmd = nullptr;
     prerender_cmd = nullptr;
@@ -1421,6 +1471,14 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
         state.general_queue.waitIdle();
 #endif
 
+#if ECV_LAB_PROF
+    {
+        static const bool exp_presleep = ecv::oracle::prof::st::exp_flag(state.vita_fs_path.string(), "presleep");
+        if (exp_presleep && ecv::oracle::prof::on())
+            std::this_thread::sleep_for(std::chrono::milliseconds(9));
+    }
+    ecv::oracle::prof::st::ev(ecv::oracle::prof::st::RT_SUBMIT, timeline_value, cmdbuffers_to_submit.size());
+#endif
     try {
 #if ECV_LAB_PROF
         const ecv::oracle::prof::Timer prof_timer(ecv::oracle::prof::C_submit_ns);
@@ -1432,6 +1490,7 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
         throw;
     }
     cmdbuffers_to_submit.clear();
+    state.wait_submit_if_backpressure(timeline_value);
     transfer_unsubmitted = false;
     state.frame().rendered_fences.push_back(fence);
     // texture images dropped since the previous submit are freed once this submit completed (texture_memory.h)
@@ -1682,6 +1741,9 @@ void new_frame(VKContext &context) {
 
             // the wait is done by the wait thread
             // abort paths (shutdown or fatal GPU error) must release this wait: the wait thread may be gone
+#if ECV_LAB_PROF
+            ecv::oracle::prof::st::ev(ecv::oracle::prof::st::RT_NEWFRAME_BEGIN, context.frame_timestamp, context.last_frame_waited);
+#endif
             std::unique_lock<std::mutex> lock(context.new_frame_mutex);
             const auto frame_done_or_abort = [&]() {
                 return context.last_frame_waited >= previous_frame_timestamp
@@ -1691,6 +1753,9 @@ void new_frame(VKContext &context) {
             // the bounded wait also covers an abort flag set without a notification
             while (!context.new_frame_condv.wait_for(lock, std::chrono::milliseconds(50), frame_done_or_abort)) {
             }
+#if ECV_LAB_PROF
+            ecv::oracle::prof::st::ev(ecv::oracle::prof::st::RT_NEWFRAME_END, context.frame_timestamp, context.last_frame_waited);
+#endif
             if (context.last_frame_waited < previous_frame_timestamp) {
                 // aborted before the GPU finished: leave the fences/pools alone, the session is stopping
                 return;
@@ -1730,6 +1795,7 @@ void new_frame(VKContext &context) {
     device.resetCommandPool(frame.prerender_pool);
     device.resetCommandPool(frame.render_pool);
     frame.secondary_cursor = 0;
+    frame.split_cursor = 0;
 
     // set the position in the used descriptor queue back to the beginning
     for (int i = 0; i < 16; i++) {

@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <algorithm>
+#include <util/prepared_work.h>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -164,8 +165,28 @@ void VKTextureCache::retire_image(TextureCacheEntry &entry) {
 }
 
 void VKTextureCache::on_scene_submitted(uint64_t timeline_value) {
+    stamp_staging(timeline_value);
     retired_images.stamp(timeline_value);
     collect_retired();
+}
+
+void VKTextureCache::stamp_staging(uint64_t timeline_value) {
+    // every staging buffer the recordings since the previous submit used is read / written by this submit (or one before it)
+    for (TextureStagingBuffer &staging : staging_buffers) {
+        if (staging.unsubmitted) {
+            staging.unsubmitted = false;
+            staging.submit_value = timeline_value;
+        }
+    }
+}
+
+bool VKTextureCache::wait_staging_idle(TextureStagingBuffer &staging) {
+    if (staging.submit_value == 0)
+        return true;
+    if (completed_submit_value(state) < staging.submit_value && !wait_submit_value(state, staging.submit_value))
+        return false;
+    staging.submit_value = 0;
+    return true;
 }
 
 void VKTextureCache::collect_retired(size_t max_objects) {
@@ -276,6 +297,7 @@ void VKTextureCache::log_memory_state() {
 }
 
 void VKTextureCache::create_texture_image(vkutil::Image &image, const vk::ImageCreateInfo &image_info) {
+    prepared_work::note(prepared_work::Kind::Image);
     for (int attempt = 0;; attempt++) {
         try {
             std::tie(image.image, image.allocation) = state.allocator.createImage(image_info, vkutil::vma_auto_alloc);
@@ -348,6 +370,8 @@ void VKTextureCache::cleanup() {
         staging.buffer.size = 0;
         staging.used_so_far = 0;
         staging.waiting_fence = nullptr;
+        staging.unsubmitted = false;
+        staging.submit_value = 0;
         staging.scene_timestamp = ~0;
         staging.frame_timestamp = ~0;
     }
@@ -533,6 +557,10 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
     assert(!is_texture_transfer_ready);
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
 
+    // a burst of GPU texture decodes goes to the queue in several submits instead of one
+    if (context->prerender_decode_bytes >= state.decode_cost.budget_bytes())
+        context->split_prerender();
+
     TextureStagingBuffer *staging_buffer = &staging_buffers[staging_idx];
     // some textures must be 16-bytes aligned, and staging_buffer->buffer.size is 16-bytes aligned
     staging_buffer->used_so_far = align(staging_buffer->used_so_far, 16);
@@ -549,9 +577,12 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
 
     // if we are not using the previous buffer, we wait if the buffer was used at least once,
     // less than MAX_FRAMES_RENDERING frames ago and we have not yet waited for its fence
+    // With timeline submit tracking the buffer's own stamp tells whether the GPU still uses it.
+    const bool tracked = state.submit_timeline != nullptr;
     const bool need_wait = !use_previous_buffer
-        && is_frame_timestamp_in_flight(staging_buffer->frame_timestamp, context->frame_timestamp)
-        && staging_buffer->scene_timestamp > last_waited_scene;
+        && (tracked ? (staging_buffer->unsubmitted || staging_buffer->submit_value != 0)
+                    : (is_frame_timestamp_in_flight(staging_buffer->frame_timestamp, context->frame_timestamp)
+                        && staging_buffer->scene_timestamp > last_waited_scene));
     const vk::Fence current_fence = context->next_fence;
 
     // Bounded wait: re-check the abort flag every 100 ms so a lost device or a shutdown cannot hang the
@@ -573,8 +604,8 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
     };
 
     if (need_wait) {
-        if (staging_buffer->scene_timestamp == current_scene_timestamp) {
-            assert(current_fence == staging_buffer->waiting_fence);
+        if (tracked ? staging_buffer->unsubmitted : staging_buffer->scene_timestamp == current_scene_timestamp) {
+            assert(tracked || current_fence == staging_buffer->waiting_fence);
             // special case, all the staging buffer are occupied by the current scene
             // submit the command buffer and wait for it
             context->prerender_cmd.end();
@@ -599,7 +630,12 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
             for (auto &buffer : staging_buffers) {
                 buffer.frame_timestamp = ~0;
                 buffer.scene_timestamp = ~0;
+                buffer.unsubmitted = false;
+                buffer.submit_value = 0;
             }
+        } else if (tracked) {
+            if (!wait_staging_idle(*staging_buffer))
+                return;
         } else {
             // wait for the fence, but don't reset it
             if (!wait_for_fence(staging_buffer->waiting_fence))
@@ -610,6 +646,8 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
 
     // then we can use the buffer
     cmd_buffer = context->prerender_cmd;
+    // commands recorded from now on use the buffer; the next submit covers them
+    staging_buffer->unsubmitted = true;
     if (!use_previous_buffer) {
         staging_buffer->scene_timestamp = current_scene_timestamp;
         staging_buffer->frame_timestamp = context->frame_timestamp;
@@ -985,6 +1023,7 @@ bool VKTextureCache::upload_gather_gpu(const uint8_t *src, uint32_t stored_bytes
 }
 
 void VKTextureCache::upload_done() {
+    prepared_work::note(prepared_work::Kind::Texture);
     if (!is_texture_transfer_ready) {
         LOG_ERROR_ONCE("Texture upload produced no data (see preceding texture errors) - skipping layout transition");
 #if ECV_ORACLE

@@ -19,6 +19,7 @@
 #include <kernel/state.h>
 
 #include <ngs/dsp/mix.h>
+#include <ngs/firmware_presets.h>
 #include <ngs/modules/atrac9.h>
 #include <ngs/modules/compressor.h>
 #include <ngs/modules/envelope.h>
@@ -348,6 +349,31 @@ SceInt32 Voice::parse_params_block(const MemState &mem, const SceNgsModuleParamH
     }
 
     return num_error;
+}
+
+void Voice::reset_to_firmware_default_params(const MemState &mem) {
+    for (size_t i = 0; i < datas.size(); i++) {
+        ModuleData &data = datas[i];
+        data.is_bypassed = false;
+        if (i >= rack->modules.size() || !rack->modules[i] || (data.flags & ModuleData::PARAMS_LOCK))
+            continue;
+        const FirmwarePreset *preset = firmware_default_module_preset(rack->modules[i]->module_id());
+        if (!preset || !data.info.data || preset->size > data.info.size)
+            continue;
+        memcpy(data.info.data.get(mem), preset->data, preset->size);
+    }
+}
+
+void Voice::apply_firmware_default_voice_preset() {
+    if (!rack || !rack->vdef)
+        return;
+    const FirmwareVoicePreset *preset = firmware_default_voice_preset(rack->vdef->type);
+    if (!preset)
+        return;
+    for (uint32_t i = 0; i < preset->bypassed_count; i++) {
+        if (preset->bypassed_modules[i] < datas.size())
+            datas[preset->bypassed_modules[i]].is_bypassed = true;
+    }
 }
 
 bool Voice::set_preset(const MemState &mem, const SceNgsVoicePreset *preset) {
@@ -915,6 +941,12 @@ bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo
             v->datas[i].index = static_cast<uint32_t>(i);
             rack->modules[i]->initialize_voice_data(v->datas[i]);
         }
+
+        // The firmware rack init runs VoiceInit(voice, no preset, all flags) on every voice, so a
+        // new voice starts with each module's firmware default parameters, not zeroed memory, and
+        // with its definition's default voice preset ("Basic Playback": effects bypassed).
+        v->reset_to_firmware_default_params(mem);
+        v->apply_firmware_default_voice_preset();
     }
 
     system->racks.push_back(rack);

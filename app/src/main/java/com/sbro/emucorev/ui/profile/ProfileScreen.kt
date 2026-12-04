@@ -352,7 +352,7 @@ fun ProfileScreen(
                             start = ScreenHorizontalPadding,
                             end = ScreenHorizontalPadding,
                             top = topInset,
-                            bottom = bottomInset + 110.dp
+                            bottom = bottomInset + 84.dp
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -578,39 +578,33 @@ private fun ProfileBottomNav(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val listState = rememberLazyListState()
-    LaunchedEffect(selectedIndex, tabs.size) {
-        listState.animateScrollToItem(selectedIndex.coerceIn(0, tabs.lastIndex))
-    }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = neonShape(28.dp),
+        shape = neonShape(26.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 4.dp,
         border = profileCardBorder()
     ) {
-        LazyRow(
-            state = listState,
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            items(tabs.size) { index ->
+            tabs.indices.forEach { index ->
                 val tab = tabs[index]
                 val selected = selectedIndex == index
                 val interactionSource = remember(tab) { MutableInteractionSource() }
                 Surface(
                     onClick = { onSelect(index) },
                     modifier = Modifier
-                        .width(60.dp)
-                        .height(56.dp)
+                        .weight(1f)
+                        .height(46.dp)
                         .gamepadFocusableCard(
-                            shape = neonShape(22.dp),
+                            shape = neonShape(20.dp),
                             interactionSource = interactionSource,
                             addFocusTarget = false
                         ),
-                    shape = neonShape(22.dp),
+                    shape = neonShape(20.dp),
                     interactionSource = interactionSource,
                     color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent
                 ) {
@@ -623,7 +617,7 @@ private fun ProfileBottomNav(
                             imageVector = tab.icon(),
                             contentDescription = stringResource(tab.titleRes()),
                             tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
@@ -2033,6 +2027,26 @@ private fun ProfileOverview(
                                 )
                             }
                         }
+                        Box {
+                            var accountMenuOpen by remember { mutableStateOf(false) }
+                            IconButton(enabled = !isActionLoading, onClick = { accountMenuOpen = true }) {
+                                Icon(
+                                    Icons.Rounded.MoreVert,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            DropdownMenu(expanded = accountMenuOpen, onDismissRequest = { accountMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.profile_delete_account), color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        accountMenuOpen = false
+                                        showDeleteAccount = true
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
                 Row(
@@ -2060,25 +2074,6 @@ private fun ProfileOverview(
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.profile_sign_out), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                }
-                TextButton(
-                    enabled = !isActionLoading,
-                    onClick = { showDeleteAccount = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        Icons.Rounded.Delete,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        stringResource(R.string.profile_delete_account),
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))

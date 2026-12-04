@@ -146,8 +146,10 @@
     <string name="settings_core_pstv_mode">Habilitar modo PSTV</string>
     <string name="settings_core_stretch_display">Esticar área de exibição</string>
     <string name="settings_frame_limit">Limite de taxa de quadros</string>
-    <string name="settings_frame_limit_unlimited">Sem limite</string>
+    <string name="settings_frame_limit_auto">Auto</string>
+    <string name="settings_frame_limit_value">%1$d FPS</string>
     <string name="settings_core_vsync">Sincronização vertical (V-Sync)</string>
+    <string name="settings_core_high_accuracy">Modo de GPU de alta precisão</string>
     <string name="settings_core_resolution_label">Multiplicador de resolução</string>
     <string name="settings_core_resolution_value">Escala de renderização %1$.2fx</string>
     <string name="settings_core_overlay_opacity_label">Opacidade da sobreposição</string>
@@ -180,8 +182,9 @@
     <string name="settings_help_dialog_tip">Altere uma opção por vez e teste a mesma cena do jogo para ver o que realmente melhorou.</string>
     <string name="settings_help_pstv_mode">Habilita o modo PlayStation TV para jogos que o requerem.\n\nUse isto quando um jogo específico tiver problemas de compatibilidade, comportamento do sistema ausente ou carregamentos estranhos. Deixe o padrão se os jogos já iniciam e funcionam bem, pois alterar pode criar novos problemas.</string>
     <string name="settings_help_stretch_display">Preenche uma maior parte da tela, mas pode esticar a imagem.\n\nUse isto para melhorar nitidez, escala ou estabilidade visual em jogos que já rodam bem. Reduza ou volte ao padrão se os FPS caírem, o telefone aquecer ou os gráficos ficarem instáveis.</string>
-    <string name="settings_help_frame_limit">Limita os quadros exibidos sem alterar a temporização da Vita emulada. Use 30 ou 45 FPS para reduzir o consumo de energia e o aquecimento.</string>
+    <string name="settings_help_frame_limit">Limita quantos quadros são exibidos (de 10 a 60 FPS). Auto não adiciona limite e segue o ritmo do próprio jogo. A velocidade do jogo nunca muda; um limite menor apenas economiza energia e reduz o aquecimento.</string>
     <string name="settings_help_vsync">Reduz as quebras (tearing) de imagem, mas pode diminuir o desempenho em alguns jogos.\n\nUse isto para melhorar nitidez, escala ou estabilidade visual em jogos que já rodam bem. Reduza ou volte ao padrão se os FPS caírem, o telefone aquecer ou os gráficos ficarem instáveis.</string>
+    <string name="settings_help_high_accuracy">Pode corrigir problemas gráficos, mas geralmente reduz o desempenho.\n\nUse isto para melhorar nitidez, escala ou estabilidade visual em jogos que já rodam bem. Reduza ou volte ao padrão se os FPS caírem, o telefone aquecer ou os gráficos ficarem instáveis.</string>
     <string name="settings_help_resolution">Valores mais altos tornam a imagem mais nítida, mas consomem mais poder da GPU.\n\nUse isto para melhorar nitidez, escala ou estabilidade visual em jogos que já rodam bem. Reduza ou volte ao padrão se os FPS caírem, o telefone aquecer ou os gráficos ficarem instáveis.</string>
     <string name="settings_help_screen_filter">Bilinear suaviza a imagem. Mais próximo (Nearest) mantém as bordas mais nítidas.\n\nUse isto para melhorar nitidez, escala ou estabilidade visual em jogos que já rodam bem. Reduza ou volte ao padrão se os FPS caírem, o telefone aquecer ou os gráficos ficarem instáveis.</string>
     <string name="settings_help_anisotropic">Melhora a clareza das texturas em ângulos, mas pode afetar o desempenho.\n\nUse isto para melhorar nitidez, escala ou estabilidade visual em jogos que já rodam bem. Reduza ou volte ao padrão se os FPS caírem, o telefone aquecer ou os gráficos ficarem instáveis.</string>
@@ -1967,8 +1970,8 @@
     <string name="native_ui_notif_cancel_download">Deseja cancelar esse download?</string>
     <string name="native_ui_yes">Sim</string>
     <string name="native_ui_no">Não</string>
-    <string name="native_ui_notif_minutes_left">Faltam %1$d minutos</string>
-    <string name="native_ui_notif_seconds_left">Faltam %1$d segundos</string>
+    <string name="native_ui_notif_minutes_left">%1$d min</string>
+    <string name="native_ui_notif_seconds_left">%1$d s</string>
     <string name="native_ui_notif_size_progress">%1$s / %2$s</string>
     <string name="projects_title">Nossos outros projetos</string>
     <string name="projects_badge_on_play">No Google Play</string>
@@ -2136,6 +2139,7 @@
     <string name="guest_transfer_time_left">faltam %1$s</string>
     <string name="guest_transfer_unsupported">Este tipo de conteúdo não é compatível</string>
     <string name="native_ui_set_standby_auto">Entrar no modo de espera automaticamente</string>
+    <string name="native_ui_set_show_battery_percent">Mostrar porcentagem da bateria</string>
     <string name="native_ui_set_wifi_settings">Configurações de Wi-Fi</string>
     <string name="native_ui_set_wifi">Wi-Fi</string>
     <string name="native_ui_set_save_ap_auto">Salvar ponto de acesso automaticamente</string>

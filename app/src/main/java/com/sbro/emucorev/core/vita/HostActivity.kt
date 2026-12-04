@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
 import android.text.InputType
 import android.util.DisplayMetrics
 import android.util.Log
@@ -26,9 +27,13 @@ import com.sbro.emucorev.core.NativeLib
  * The activity that hosts a core session: the game surface, the thread that runs the session, the soft keyboard editor
  * and the coordinated shutdown. Subclasses add the product behaviour.
  */
+@Suppress("DEPRECATION", "OVERRIDE_DEPRECATION") // legacy immersive mode via systemUiVisibility (minSdk 29), behaviour kept
 open class HostActivity : Activity(), View.OnSystemUiVisibilityChangeListener {
     companion object {
         private const val TAG = "HostActivity"
+
+        /** How often the shutdown asks the core again while the session thread is still running. */
+        private const val QUIT_RETRY_MS = 250L
 
         const val COMMAND_CHANGE_TITLE = 1
         const val COMMAND_CHANGE_WINDOW_STYLE = 2
@@ -420,8 +425,15 @@ open class HostActivity : Activity(), View.OnSystemUiVisibilityChangeListener {
             var shutdownSucceeded = false
             try {
                 if (mainThread != null) {
-                    sendQuitForShutdown()
-                    mainThread.join(timeoutMs)
+                    // The core accepts a quit only while its run is alive: ask again until the thread ends, which
+                    // also covers a quit that arrives just before the run starts.
+                    val deadline = SystemClock.elapsedRealtime() + timeoutMs
+                    while (mainThread.isAlive) {
+                        val left = deadline - SystemClock.elapsedRealtime()
+                        if (left <= 0) break
+                        sendQuitForShutdown()
+                        mainThread.join(minOf(left, QUIT_RETRY_MS))
+                    }
                 }
                 if (mainThread?.isAlive == true) {
                     Log.w(TAG, "The session thread did not stop in time; skipping quitAfterShutdown() to avoid destroying native state while game threads are still running")
@@ -496,6 +508,7 @@ open class HostActivity : Activity(), View.OnSystemUiVisibilityChangeListener {
 
     protected open fun onUnhandledMessage(command: Int, param: Any?): Boolean = false
 
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN") // wait/notify need java.lang.Object
     protected open fun sendCommand(command: Int, data: Any?): Boolean {
         val msg = commandHandler.obtainMessage().apply {
             arg1 = command

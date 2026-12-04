@@ -346,8 +346,10 @@
     <string name="settings_core_pstv_mode">Włącz tryb PSTV</string>
     <string name="settings_core_stretch_display">Rozciągnij obszar wyświetlania</string>
     <string name="settings_frame_limit">Limit klatek</string>
-    <string name="settings_frame_limit_unlimited">Bez limitu</string>
+    <string name="settings_frame_limit_auto">Auto</string>
+    <string name="settings_frame_limit_value">%1$d FPS</string>
     <string name="settings_core_vsync">Synchronizacja pionowa</string>
+    <string name="settings_core_high_accuracy">Tryb wysokiej dokładności GPU</string>
     <string name="settings_core_resolution_label">Mnożnik rozdzielczości</string>
     <string name="settings_core_resolution_value">Skala renderowania %1$.2fx</string>
     <string name="settings_core_overlay_opacity_label">Krycie nakładki</string>
@@ -438,8 +440,9 @@
     <string name="settings_help_dialog_tip">Zmieniaj jedną opcję naraz, a następnie przetestuj tę samą scenę w grze, aby zobaczyć, co naprawdę się poprawiło.</string>
     <string name="settings_help_pstv_mode">Włącza tryb PlayStation TV dla gier, które go oczekują.\n\nUżyj tej opcji, gdy konkretna gra ma problemy ze zgodnością, brakującą funkcję systemową lub nietypowe problemy z wczytywaniem. Pozostaw wartość domyślną, jeśli gry uruchamiają się i działają poprawnie, ponieważ zmiana może wprowadzić nowe błędy.</string>
     <string name="settings_help_stretch_display">Wypełnia większą część ekranu, ale może rozciągnąć obraz.\n\nUżyj tej opcji, aby poprawić ostrość obrazu, skalowanie lub stabilność wizualną w grach, które już działają dobrze. Zmniejsz ją lub przywróć wartość domyślną, jeśli FPS spada, telefon się nagrzewa lub grafika staje się niestabilna.</string>
-    <string name="settings_help_frame_limit">Ogranicza wyświetlane klatki bez zmiany emulowanego taktowania Vita. Użyj 30 lub 45 FPS, aby zmniejszyć zużycie energii i nagrzewanie.</string>
+    <string name="settings_help_frame_limit">Ogranicza liczbę wyświetlanych klatek (10 do 60 FPS). Auto nie dodaje limitu i podąża za własnym tempem gry. Prędkość gry nigdy się nie zmienia; niższy limit tylko oszczędza energię i zmniejsza nagrzewanie.</string>
     <string name="settings_help_vsync">Zmniejsza rozrywanie ekranu, ale w niektórych grach może obniżyć wydajność.\n\nUżyj tej opcji, aby poprawić ostrość obrazu, skalowanie lub stabilność wizualną w grach, które już działają dobrze. Zmniejsz ją lub przywróć wartość domyślną, jeśli FPS spada, telefon się nagrzewa lub grafika staje się niestabilna.</string>
+    <string name="settings_help_high_accuracy">Może naprawić problemy graficzne, ale zwykle obniża wydajność.\n\nUżyj tej opcji, aby poprawić ostrość obrazu, skalowanie lub stabilność wizualną w grach, które już działają dobrze. Zmniejsz ją lub przywróć wartość domyślną, jeśli FPS spada, telefon się nagrzewa lub grafika staje się niestabilna.</string>
     <string name="settings_help_resolution">Wyższe wartości wyostrzają obraz, ale zużywają więcej mocy GPU.\n\nUżyj tej opcji, aby poprawić ostrość obrazu, skalowanie lub stabilność wizualną w grach, które już działają dobrze. Zmniejsz ją lub przywróć wartość domyślną, jeśli FPS spada, telefon się nagrzewa lub grafika staje się niestabilna.</string>
     <string name="settings_help_screen_filter">Dwuliniowy wygładza obraz. Najbliższy zachowuje ostrzejsze krawędzie.\n\nUżyj tej opcji, aby poprawić ostrość obrazu, skalowanie lub stabilność wizualną w grach, które już działają dobrze. Zmniejsz ją lub przywróć wartość domyślną, jeśli FPS spada, telefon się nagrzewa lub grafika staje się niestabilna.</string>
     <string name="settings_help_anisotropic">Poprawia ostrość tekstur pod kątem, ale może kosztować wydajność.\n\nUżyj tej opcji, aby poprawić ostrość obrazu, skalowanie lub stabilność wizualną w grach, które już działają dobrze. Zmniejsz ją lub przywróć wartość domyślną, jeśli FPS spada, telefon się nagrzewa lub grafika staje się niestabilna.</string>
@@ -1972,8 +1975,8 @@
     <string name="native_ui_notif_cancel_download">Czy chcesz anulować to pobieranie?</string>
     <string name="native_ui_yes">Tak</string>
     <string name="native_ui_no">Nie</string>
-    <string name="native_ui_notif_minutes_left">Pozostało %1$d min</string>
-    <string name="native_ui_notif_seconds_left">Pozostało %1$d s</string>
+    <string name="native_ui_notif_minutes_left">%1$d min</string>
+    <string name="native_ui_notif_seconds_left">%1$d s</string>
     <string name="native_ui_notif_size_progress">%1$s / %2$s</string>
     <string name="projects_title">Nasze pozostałe projekty</string>
     <string name="projects_badge_on_play">W Google Play</string>
@@ -2141,6 +2144,7 @@
     <string name="guest_transfer_time_left">pozostało %1$s</string>
     <string name="guest_transfer_unsupported">Ten typ zawartości nie jest obsługiwany</string>
     <string name="native_ui_set_standby_auto">Automatycznie przejdź do trybu czuwania</string>
+    <string name="native_ui_set_show_battery_percent">Pokaż procent baterii</string>
     <string name="native_ui_set_wifi_settings">Ustawienia sieci Wi-Fi</string>
     <string name="native_ui_set_wifi">Wi-Fi</string>
     <string name="native_ui_set_save_ap_auto">Zapisz automatycznie punkt dostępu</string>

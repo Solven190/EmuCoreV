@@ -654,13 +654,15 @@ private fun StoreActionProgress(action: StoreAction) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+@Suppress("DEPRECATION") // rememberModalBottomSheetState: same sheet behaviour; the replacement API is not used yet
 internal fun StoreProSheet(price: String?, onDismiss: () -> Unit, viewModel: StoreViewModel) {
     val context = LocalContext.current
     val gold = LocalThemeExtras.current.gold
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = neonShape(28.dp)
+        shape = neonShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier

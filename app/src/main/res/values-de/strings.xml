@@ -146,8 +146,10 @@
     <string name="settings_core_pstv_mode">PSTV-Modus aktivieren</string>
     <string name="settings_core_stretch_display">Anzeigebereich strecken</string>
     <string name="settings_frame_limit">Bildratenbegrenzung</string>
-    <string name="settings_frame_limit_unlimited">Unbegrenzt</string>
+    <string name="settings_frame_limit_auto">Auto</string>
+    <string name="settings_frame_limit_value">%1$d FPS</string>
     <string name="settings_core_vsync">Vertikale Synchronisation</string>
+    <string name="settings_core_high_accuracy">GPU-Modus mit hoher Genauigkeit</string>
     <string name="settings_core_resolution_label">Auflösungsmultiplikator</string>
     <string name="settings_core_resolution_value">%1$.2fx Render-Skalierung</string>
     <string name="settings_core_overlay_opacity_label">Overlay-Deckkraft</string>
@@ -180,8 +182,9 @@
     <string name="settings_help_dialog_tip">Ändere immer nur eine Option und teste dieselbe Spielsituation, damit du echte Verbesserungen erkennst.</string>
     <string name="settings_help_pstv_mode">Aktiviert den PlayStation TV-Modus für Spiele, die ihn erwarten.\n\nNutze dies, wenn ein bestimmtes Spiel Kompatibilitätsprobleme, fehlendes Systemverhalten oder ungewöhnliche Ladeprobleme hat. Lass den Standard aktiv, wenn Spiele bereits korrekt starten und laufen, da Änderungen neue Fehler erzeugen können.</string>
     <string name="settings_help_stretch_display">Füllt mehr vom Bildschirm aus, kann das Bild jedoch strecken.\n\nNutze dies für bessere Schärfe, Skalierung oder visuelle Stabilität in Spielen, die bereits gut laufen. Reduziere es oder nutze den Standard, wenn FPS fallen, das Gerät heiß wird oder die Grafik instabil wird.</string>
-    <string name="settings_help_frame_limit">Begrenzt die dargestellten Bilder, ohne das Timing der emulierten Vita zu ändern. Verwende 30 oder 45 FPS, um Energieverbrauch und Wärmeentwicklung zu reduzieren.</string>
+    <string name="settings_help_frame_limit">Begrenzt die Anzahl der angezeigten Bilder (10 bis 60 FPS). Auto setzt keine Grenze und folgt dem eigenen Takt des Spiels. Die Spielgeschwindigkeit ändert sich nie; ein niedrigeres Limit spart nur Energie und Wärme.</string>
     <string name="settings_help_vsync">Reduziert Screen Tearing, kann aber in einigen Spielen die Leistung verringern.\n\nNutze dies für bessere Schärfe, Skalierung oder visuelle Stabilität in Spielen, die bereits gut laufen. Reduziere es oder nutze den Standard, wenn FPS fallen, das Gerät heiß wird oder die Grafik instabil wird.</string>
+    <string name="settings_help_high_accuracy">Kann Grafikprobleme beheben, verringert jedoch normalerweise die Leistung.\n\nNutze dies für bessere Schärfe, Skalierung oder visuelle Stabilität in Spielen, die bereits gut laufen. Reduziere es oder nutze den Standard, wenn FPS fallen, das Gerät heiß wird oder die Grafik instabil wird.</string>
     <string name="settings_help_resolution">Höhere Werte machen das Bild schärfer, verbrauchen aber mehr GPU-Leistung.\n\nNutze dies für bessere Schärfe, Skalierung oder visuelle Stabilität in Spielen, die bereits gut laufen. Reduziere es oder nutze den Standard, wenn FPS fallen, das Gerät heiß wird oder die Grafik instabil wird.</string>
     <string name="settings_help_screen_filter">Bilinear glättet das Bild. Nearest (Nächster) behält schärfere Kanten bei.\n\nNutze dies für bessere Schärfe, Skalierung oder visuelle Stabilität in Spielen, die bereits gut laufen. Reduziere es oder nutze den Standard, wenn FPS fallen, das Gerät heiß wird oder die Grafik instabil wird.</string>
     <string name="settings_help_anisotropic">Verbessert die Texturklarheit in Winkeln, kann aber Leistung kosten.\n\nNutze dies für bessere Schärfe, Skalierung oder visuelle Stabilität in Spielen, die bereits gut laufen. Reduziere es oder nutze den Standard, wenn FPS fallen, das Gerät heiß wird oder die Grafik instabil wird.</string>
@@ -1962,8 +1965,8 @@
     <string name="native_ui_notif_cancel_download">Möchtest du diesen Download abbrechen?</string>
     <string name="native_ui_yes">Ja</string>
     <string name="native_ui_no">Nein</string>
-    <string name="native_ui_notif_minutes_left">Noch %1$d Minuten</string>
-    <string name="native_ui_notif_seconds_left">Noch %1$d Sekunden</string>
+    <string name="native_ui_notif_minutes_left">%1$d Min.</string>
+    <string name="native_ui_notif_seconds_left">%1$d Sek.</string>
     <string name="native_ui_notif_size_progress">%1$s / %2$s</string>
     <string name="projects_title">Unsere anderen Projekte</string>
     <string name="projects_badge_on_play">Bei Google Play</string>
@@ -2131,6 +2134,7 @@
     <string name="guest_transfer_time_left">noch %1$s</string>
     <string name="guest_transfer_unsupported">Dieser Inhaltstyp wird nicht unterstützt</string>
     <string name="native_ui_set_standby_auto">Automatisch in den Bereitschaftsmodus gehen</string>
+    <string name="native_ui_set_show_battery_percent">Akkuladung in Prozent anzeigen</string>
     <string name="native_ui_set_wifi_settings">Wi-Fi-Einstellungen</string>
     <string name="native_ui_set_wifi">Wi-Fi</string>
     <string name="native_ui_set_save_ap_auto">Access Point automatisch speichern</string>

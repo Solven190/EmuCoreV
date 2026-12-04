@@ -58,6 +58,15 @@ class BundledImages(
             typeface = shellTypeface(resources, "ltn4", bold = true)
         }
     }
+    // PROVISIONAL size: between the clock (22) and its AM/PM (15).
+    private val batteryPercentPaint by lazy {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 18f
+            typeface = shellTypeface(resources, "ltn4", bold = true)
+        }
+    }
+    private var previousBatteryPercent = Int.MIN_VALUE
     private val clockAmPmPaint by lazy {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -568,7 +577,11 @@ class BundledImages(
                     // The <str> runs of one <text> follow each other on one line; they are not
                     // alternatives to draw on top of each other.
                     if (runs.isNotEmpty()) {
-                        val textBitmap = if (runs.size == 1) rasterLiveAreaText(runs[0].text, runs[0].size)
+                        // A text box is as wide as its width attribute (the frame when there is none) and wraps inside it:
+                        // a long description must not become one line wider than a texture (Virtua Tennis 4).
+                        val boxWidth = textElement.getAttribute("width").toFloatOrNull()?.takeIf { it > 0f } ?: frameRect[2]
+                        val boxHeight = textElement.getAttribute("height").toFloatOrNull()?.takeIf { it > 0f } ?: frameRect[3]
+                        val textBitmap = if (runs.size == 1) rasterLiveAreaText(runs[0].text, runs[0].size, boxWidth, boxHeight)
                             else rasterLiveAreaRuns(runs)
                         // One run is tinted by native; several carry their own colours.
                         val color = if (runs.size == 1) runs[0].color else Color.WHITE
@@ -663,11 +676,25 @@ class BundledImages(
         return bitmap
     }
 
-    private fun rasterLiveAreaText(text: String, size: Float): Bitmap {
+    private fun rasterLiveAreaText(text: String, size: Float, maxWidth: Float, maxHeight: Float): Bitmap {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = size
             typeface = shellTypeface(resources, "ltn0", bold = false)
+        }
+        val single = text.trim()
+        if ('\n' in single || paint.measureText(single) > maxWidth) {
+            // Wrapped inside the box; lines that do not fit its height are cut (PROVISIONAL: no word-scroll animation).
+            val boxWidth = maxWidth.toInt().coerceAtLeast(1)
+            val paragraph = single.lines().joinToString(" ") { it.trim() }.replace(Regex(" +"), " ")
+            val layout = StaticLayout.Builder.obtain(paragraph, 0, paragraph.length, paint, boxWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setIncludePad(false)
+                .build()
+            val height = layout.height.coerceAtMost(maxHeight.toInt()).coerceAtLeast(1)
+            val bitmap = Bitmap.createBitmap(boxWidth, height, Bitmap.Config.ARGB_8888)
+            layout.draw(Canvas(bitmap))
+            return bitmap
         }
         val width = ceil(paint.measureText(text)).toInt().coerceAtLeast(1)
         val height = ceil(paint.descent() - paint.ascent()).toInt().coerceAtLeast(1)
@@ -1154,7 +1181,34 @@ class BundledImages(
         } finally { bitmap.recycle() }
     }
 
+    /** Status bar battery level text (PROVISIONAL option): the clock's font, a smaller size. Unknown level draws nothing. */
+    fun updateBatteryPercent(percent: Int) {
+        if (percent == previousBatteryPercent) return
+        if (percent < 0) {
+            previousBatteryPercent = percent
+            send(BATTERY_PERCENT_IMAGE, Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
+            return
+        }
+        val paint = batteryPercentPaint
+        val text = "$percent%"
+        val bitmap = Bitmap.createBitmap(ceil(paint.measureText(text)).toInt() + 6, 32, Bitmap.Config.ARGB_8888)
+        try {
+            Canvas(bitmap).drawText(text, 3f, (32f - paint.ascent() - paint.descent()) * .5f, paint)
+            send(BATTERY_PERCENT_IMAGE, bitmap)
+            previousBatteryPercent = percent
+        } finally { bitmap.recycle() }
+    }
+
     private fun send(id: Int, bitmap: Bitmap) {
+        // Native accepts images up to MAX_NATIVE_IMAGE px per side (shell.cpp nativeImage) and rejects larger ones,
+        // which used to drop a whole LiveArea; a larger image is scaled down to fit (it is drawn into its rect anyway).
+        if (bitmap.width > MAX_NATIVE_IMAGE || bitmap.height > MAX_NATIVE_IMAGE) {
+            val scale = minOf(MAX_NATIVE_IMAGE.toFloat() / bitmap.width, MAX_NATIVE_IMAGE.toFloat() / bitmap.height)
+            val scaled = Bitmap.createScaledBitmap(bitmap,
+                (bitmap.width * scale).toInt().coerceIn(1, MAX_NATIVE_IMAGE), (bitmap.height * scale).toInt().coerceIn(1, MAX_NATIVE_IMAGE), true)
+            try { send(id, scaled) } finally { if (scaled !== bitmap) scaled.recycle() }
+            return
+        }
         // getPixels returns non-premultiplied ARGB, independent of native bitmap
         // byte order. The GLES renderer consumes explicit straight-alpha RGBA.
         val pixels = IntArray(bitmap.width * bitmap.height)
@@ -1187,6 +1241,7 @@ class BundledImages(
         }
 
         const val CLOCK_IMAGE = 1
+        const val BATTERY_PERCENT_IMAGE = 2
         const val KEYLOCK_IMAGE = 100
         const val CORNER_IMAGE = 101
         const val EXP_MINUS_IMAGE = 102
@@ -1221,6 +1276,8 @@ class BundledImages(
         const val FOLDER_LABEL_IMAGE = 45000
         const val FOLDER_PILL_TITLE_IMAGE = 45012
         const val FOLDER_TITLE_IMAGE_BASE = 48000
+        /** Largest side native accepts for a host image (shell.cpp nativeImage). */
+        const val MAX_NATIVE_IMAGE = 4096
         const val FOLDER_EDIT_TEXT_IMAGE = 45013
         const val EDIT_CREATE_FOLDER_LABEL = 45001
         const val EDIT_DELETE_LABEL = 45004

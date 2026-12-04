@@ -36,6 +36,7 @@ add_executable(core_host_tests
     ngs_effects_tests.cpp
     ngs_scheduler_tests.cpp
     ngs_float_resampler_tests.cpp
+    ngs_firmware_presets_tests.cpp "${CORE_ROOT}/ngs/src/firmware_presets.cpp"
     gpu_event_tests.cpp
     hle_stub_batch3_tests.cpp
     hle_stub_batch4_tests.cpp
@@ -47,13 +48,16 @@ add_executable(core_host_tests
     surface_writeback_split_tests.cpp
     texture_policy_tests.cpp
     texture_memory_tests.cpp
+    first_frame_settle_tests.cpp
     camera_mic_tests.cpp
     camera_pipeline_tests.cpp
     shader_cache_file_tests.cpp
     pipeline_prewarm_tests.cpp
     session_lifecycle_tests.cpp
+    hostio_quit_scope_tests.cpp "${CORE_ROOT}/hostio/src/hostio.cpp"
     pacing_tests.cpp
     profile_overrides_tests.cpp
+    title_defaults_tests.cpp
     guest_scheduler_tests.cpp
     netctl_model_tests.cpp
     http_protocol_tests.cpp
@@ -62,7 +66,8 @@ add_executable(core_host_tests
     vertex_pull_tests.cpp
     pkg_staging_tests.cpp
     arena_pins_tests.cpp
-    command_alloc_tests.cpp)
+    command_alloc_tests.cpp
+    gxm_texture_size_tests.cpp "${CORE_ROOT}/gxm/src/textures.cpp")
 # xxhash.c is compiled in; shader_cache_file.h only needs its declarations
 target_sources(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash/xxhash.c" "${CORE_ROOT}/ngs/src/float_resampler.cpp")
 target_include_directories(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash")
@@ -84,6 +89,7 @@ target_include_directories(core_host_tests PRIVATE
     "${CORE_ROOT}/audio/include"
     "${CORE_ROOT}/camera/include"
     "${CORE_ROOT}/touch/include"
+    "${CORE_ROOT}/hostio/include"
     "${CORE_ROOT}/net/include"
     "${CORE_ROOT}/http/include"
     "${CORE_ROOT}/packages/include"

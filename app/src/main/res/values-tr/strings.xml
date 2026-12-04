@@ -148,8 +148,10 @@
     <string name="settings_core_pstv_mode">PSTV modunu etkinleştir</string>
     <string name="settings_core_stretch_display">Ekran alanını genişlet</string>
     <string name="settings_frame_limit">Kare hızı sınırı</string>
-    <string name="settings_frame_limit_unlimited">Sınırsız</string>
+    <string name="settings_frame_limit_auto">Otomatik</string>
+    <string name="settings_frame_limit_value">%1$d FPS</string>
     <string name="settings_core_vsync">Dikey senkronizasyon</string>
+    <string name="settings_core_high_accuracy">Yüksek doğruluklu GPU modu</string>
     <string name="settings_core_resolution_label">Çözünürlük çarpanı</string>
     <string name="settings_core_resolution_value">%1$.2fx işleme ölçeği</string>
     <string name="settings_core_overlay_opacity_label">Arayüz opaklığı</string>
@@ -182,8 +184,9 @@
     <string name="settings_help_dialog_tip">Her seferinde yalnızca bir seçeneği değiştirin ve gerçekten neyin iyileştiğini görmek için aynı oyun sahnesini test edin.</string>
     <string name="settings_help_pstv_mode">Bunu bekleyen oyunlar için PlayStation TV modunu etkinleştirir.\n\nBelirli bir oyunda uyumluluk sorunları, eksik sistem davranışı veya garip yükleme problemleri varsa kullanın. Oyunlar zaten doğru açılıp çalışıyorsa varsayılanda bırakın, çünkü değiştirmek yeni hatalar oluşturabilir.</string>
     <string name="settings_help_stretch_display">Ekranın daha büyük bir kısmını doldurur, ancak görüntüyü uzatabilir.\n\nZaten iyi çalışan oyunlarda görüntü netliği, ölçekleme veya görsel kararlılığı artırmak için kullanın. FPS düşerse, telefon ısınırsa veya grafikler kararsızlaşırsa azaltın ya da varsayılana dönün.</string>
-    <string name="settings_help_frame_limit">Taklit edilen Vita zamanlamasını değiştirmeden gösterilen kareleri sınırlar. Güç tüketimini ve ısınmayı azaltmak için 30 veya 45 FPS kullanın.</string>
+    <string name="settings_help_frame_limit">Gösterilen kare sayısını sınırlar (10 ile 60 FPS arası). Otomatik sınır eklemez ve oyunun kendi temposunu izler. Oyun hızı hiçbir zaman değişmez; daha düşük sınır yalnızca güç ve ısı tasarrufu sağlar.</string>
     <string name="settings_help_vsync">Ekran yırtılmasını azaltır, ancak bazı oyunlarda performansı düşürebilir.\n\nZaten iyi çalışan oyunlarda görüntü netliği, ölçekleme veya görsel kararlılığı artırmak için kullanın. FPS düşerse, telefon ısınırsa veya grafikler kararsızlaşırsa azaltın ya da varsayılana dönün.</string>
+    <string name="settings_help_high_accuracy">Grafik sorunlarını çözebilir, ancak genellikle performansı düşürür.\n\nZaten iyi çalışan oyunlarda görüntü netliği, ölçekleme veya görsel kararlılığı artırmak için kullanın. FPS düşerse, telefon ısınırsa veya grafikler kararsızlaşırsa azaltın ya da varsayılana dönün.</string>
     <string name="settings_help_resolution">Daha yüksek değerler görüntüyü daha keskin yapar, ancak daha fazla GPU gücü kullanır.\n\nZaten iyi çalışan oyunlarda görüntü netliği, ölçekleme veya görsel kararlılığı artırmak için kullanın. FPS düşerse, telefon ısınırsa veya grafikler kararsızlaşırsa azaltın ya da varsayılana dönün.</string>
     <string name="settings_help_screen_filter">Çift doğrusal görüntüyü yumuşatır. En yakın daha keskin kenarlar sağlar.\n\nZaten iyi çalışan oyunlarda görüntü netliği, ölçekleme veya görsel kararlılığı artırmak için kullanın. FPS düşerse, telefon ısınırsa veya grafikler kararsızlaşırsa azaltın ya da varsayılana dönün.</string>
     <string name="settings_help_anisotropic">Açılarda doku netliğini artırır, ancak performansı etkileyebilir.\n\nZaten iyi çalışan oyunlarda görüntü netliği, ölçekleme veya görsel kararlılığı artırmak için kullanın. FPS düşerse, telefon ısınırsa veya grafikler kararsızlaşırsa azaltın ya da varsayılana dönün.</string>
@@ -1962,8 +1965,8 @@
     <string name="native_ui_notif_cancel_download">Bu indirmeyi iptal etmek istiyor musunuz?</string>
     <string name="native_ui_yes">Evet</string>
     <string name="native_ui_no">Hayır</string>
-    <string name="native_ui_notif_minutes_left">%1$d Dakika Kaldı</string>
-    <string name="native_ui_notif_seconds_left">%1$d Saniye Kaldı</string>
+    <string name="native_ui_notif_minutes_left">%1$d dk</string>
+    <string name="native_ui_notif_seconds_left">%1$d sn</string>
     <string name="native_ui_notif_size_progress">%1$s / %2$s</string>
     <string name="projects_title">Diğer projelerimiz</string>
     <string name="projects_badge_on_play">Google Play’de</string>
@@ -2131,6 +2134,7 @@
     <string name="guest_transfer_time_left">%1$s kaldı</string>
     <string name="guest_transfer_unsupported">Bu içerik türü desteklenmiyor</string>
     <string name="native_ui_set_standby_auto">Bekleme Moduna Otomatik Olarak Gir</string>
+    <string name="native_ui_set_show_battery_percent">Pil yüzdesini göster</string>
     <string name="native_ui_set_wifi_settings">Wi-Fi Ayarları</string>
     <string name="native_ui_set_wifi">Wi-Fi</string>
     <string name="native_ui_set_save_ap_auto">Erişim Noktasını Otomatik Kaydet</string>
