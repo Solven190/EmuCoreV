@@ -13,7 +13,7 @@
     <string name="home_open_catalog">카탈로그 둘러보기</string>
     <string name="home_choose_packages">패키지 폴더 선택</string>
     <string name="home_empty_library_title">아직 설치된 게임이 없습니다</string>
-    <string name="home_empty_library_body">펌웨어를 설치하고, 펌웨어 업데이트 패키지를 설치한 뒤 게임 화면에서 게임을 추가하세요. 게임이 여기에 자동으로 표시됩니다.</string>
+    <string name="home_empty_library_body">기본 펌웨어와 시스템 글꼴 패키지를 설치한 다음 게임 화면에서 게임을 추가하세요. 추가한 게임이 여기에 자동으로 표시됩니다.</string>
     <string name="home_recent_titles_title">최근 플레이</string>
     <string name="home_disclaimer_title">EmuCoreV 정보</string>
     <string name="home_disclaimer_body">EmuCoreV는 ECV 코어를 사용하는 Android용 PS Vita 에뮬레이터입니다.</string>
@@ -24,11 +24,11 @@
     <string name="onboarding_page_3_title">내장 카탈로그</string>
     <string name="onboarding_page_3_body">커버, 스크린샷, 동영상, 게임 정보를 한곳에서 살펴보세요.</string>
     <string name="onboarding_page_4_title">거의 다 됐습니다</string>
-    <string name="onboarding_page_4_body">게임을 실행하기 전에 기본 펌웨어와 펌웨어 업데이트 패키지를 설치하세요.</string>
+    <string name="onboarding_page_4_body">게임을 실행하기 전에 기본 펌웨어와 시스템 글꼴 패키지를 설치하세요.</string>
     <string name="onboarding_firmware_title">기본 펌웨어</string>
     <string name="onboarding_firmware_desc">게임을 실행하기 전에 메인 PS Vita 펌웨어 패키지를 설치하세요.</string>
-    <string name="onboarding_firmware_update_title">펌웨어 업데이트 패키지</string>
-    <string name="onboarding_firmware_update_desc">에뮬레이터에 필요한 전체 시스템 파일을 갖추려면 두 번째 펌웨어 패키지를 설치하세요.</string>
+    <string name="onboarding_firmware_update_title">시스템 글꼴 패키지</string>
+    <string name="onboarding_firmware_update_desc">시스템 화면에 텍스트를 표시하려면 PS Vita 시스템 글꼴을 설치하세요.</string>
     <string name="onboarding_packages_title">패키지 폴더</string>
     <string name="onboarding_packages_desc">Vita 패키지 파일이 저장된 폴더를 선택하세요.</string>
     <string name="onboarding_storage_title">에뮬레이터 저장 공간</string>
@@ -37,7 +37,7 @@
     <string name="onboarding_choose_folder">폴더 선택</string>
     <string name="onboarding_status_pick_folder">설정을 완료하려면 패키지 폴더를 선택하세요.</string>
     <string name="onboarding_status_install_firmware">기본 펌웨어 패키지를 설치하세요.</string>
-    <string name="onboarding_status_install_firmware_update">펌웨어 업데이트 패키지를 설치하세요.</string>
+    <string name="onboarding_status_install_firmware_update">시스템 글꼴 패키지를 설치하세요.</string>
     <string name="onboarding_status_ready">설정이 완료되었습니다.</string>
     <string name="onboarding_firmware_download">다운로드</string>
     <string name="onboarding_firmware_cancel_download">취소</string>
@@ -355,8 +355,8 @@
     <string name="settings_core_overlay_opacity_label">오버레이 불투명도</string>
     <string name="settings_core_overlay_opacity_value">%1$d%%</string>
     <string name="settings_core_screen_filter_label">화면 필터</string>
-    <string name="settings_filter_bilinear">이중선형</string>
-    <string name="settings_filter_nearest">최근접</string>
+    <string name="settings_gpu_memory_mapping">GPU 메모리 매핑</string>
+    <string name="settings_help_gpu_memory_mapping">GPU가 에뮬레이션된 메모리에 접근하는 방식을 선택하세요. 선택한 모드를 사용할 수 없으면 렌더러가 호환 모드를 사용합니다. 변경 사항을 적용하려면 게임을 다시 시작하세요.</string>
     <string name="settings_core_anisotropic_label">비등방성 필터링</string>
     <string name="settings_core_anisotropic_value">%1$dx</string>
     <string name="settings_core_async_pipeline">비동기 파이프라인 컴파일</string>
@@ -677,7 +677,7 @@
     <string name="core_install_pkg_missing_zrif">PKG 파일을 선택하기 전에 zRIF 키를 입력하거나 일치하는 RIF/work.bin을 설치하세요.</string>
     <string name="core_install_pkg_unsupported">지원되는 PKG 파일을 선택하세요.</string>
     <string name="game_launch_requires_firmware">게임을 실행하기 전에 기본 펌웨어를 설치하세요.</string>
-    <string name="game_launch_requires_firmware_update">게임을 실행하기 전에 펌웨어 업데이트 패키지를 설치하세요.</string>
+    <string name="game_launch_requires_firmware_update">게임을 실행하기 전에 시스템 글꼴 패키지를 설치하세요.</string>
     <string name="install_dialog_title_generic">설치</string>
     <string name="install_dialog_title_firmware">펌웨어 설치 중</string>
     <string name="install_dialog_title_license">라이선스 설치 중</string>
@@ -733,7 +733,7 @@
     <string name="setup_runtime_bridge">코어 상태</string>
     <string name="setup_runtime_bridge_ready">에뮬레이터가 준비되었습니다.</string>
     <string name="setup_firmware_title">펌웨어 설치</string>
-    <string name="setup_firmware_body">에뮬레이터 저장 공간을 변경했거나, 온보딩을 건너뛰었거나, 기본 또는 업데이트 펌웨어 패키지를 다시 설치해야 할 때 사용하세요.</string>
+    <string name="setup_firmware_body">에뮬레이터 저장 위치를 변경했거나 초기 설정을 건너뛰었거나 기본 펌웨어 또는 시스템 글꼴 패키지를 다시 설치해야 할 때 사용하세요.</string>
     <string name="setup_firmware_button">펌웨어 PUP 선택</string>
     <string name="setup_content_title">VPK 또는 ZIP 설치</string>
     <string name="setup_content_body">필요한 설치 데이터가 모두 포함된 게임 아카이브에 사용하세요. 아카이브 패킹 문제로 유효한 VPK 또는 ZIP이 실패하면 복구 옵션을 시도하세요.</string>
@@ -2148,4 +2148,37 @@
     <string name="native_ui_set_signup">등록</string>
     <string name="native_ui_set_edition_suffix" translatable="false">EmuCoreV Edition</string>
     <string name="native_ui_clear_all">모두 해제</string>
+
+    <string name="settings_external_display_connected">연결됨: %1$s</string>
+    <string name="settings_dual_screen_tab">보조 화면</string>
+    <string name="settings_companion_display_mode">보조 화면 모드</string>
+    <string name="settings_companion_display_mode_desc">단일 화면 콘솔 실행 시 보조 화면에 표시할 내용을 선택합니다.</string>
+    <string name="settings_companion_mode_dashboard">대시보드</string>
+    <string name="settings_companion_mode_info">정보 및 통계</string>
+    <string name="settings_companion_mode_off">끔</string>
+    <string name="settings_companion_show_performance">성능 통계 표시</string>
+    <string name="settings_companion_mode_dashboard_note">보조 화면에 저장 슬롯, 빠른 작업 및 선택적 성능 통계를 표시합니다.</string>
+    <string name="settings_companion_mode_info_note">버튼 없이 게임 아트워크와 실시간 세션 통계를 표시합니다 — 외부 모니터나 TV에 적합합니다.</string>
+    <string name="settings_companion_mode_off_note">단일 화면 콘솔을 플레이할 때 보조 화면을 비활성 상태로 둡니다.</string>
+    <string name="companion_slot_label">슬롯 %1$d</string>
+    <string name="companion_status_running">실행 중</string>
+    <string name="companion_status_paused">일시정지됨</string>
+    <string name="companion_sound_on">소리 켜짐</string>
+    <string name="companion_sound_muted">음소거</string>
+    <string name="companion_speed_normal">1× 속도</string>
+    <string name="companion_speed_fast">제한 없음</string>
+    <string name="settings_dual_screen_gameplay">두 번째 화면에 게임 표시</string>
+    <string name="settings_gamepad_mapping_title">게임패드 버튼 매핑</string>
+    <string name="settings_gamepad_mapping_connected">연결된 컨트롤러: %1$s</string>
+    <string name="settings_gamepad_mapping_disconnected">버튼을 테스트하고 다시 매핑하려면 물리 게임패드를 연결하세요.</string>
+    <string name="settings_gamepad_mapping_reset_title">게임패드 매핑 초기화</string>
+    <string name="settings_gamepad_mapping_reset_desc">기본 물리 버튼 레이아웃을 복원합니다.</string>
+    <string name="settings_gamepad_mapping_configure">매핑 구성</string>
+    <string name="settings_gamepad_mapping_game_desc">여기에서 변경한 내용은 이 게임에만 저장됩니다. 재정의되지 않은 버튼은 전역 레이아웃을 사용합니다.</string>
+    <string name="settings_gamepad_mapping_use_global">전역 매핑 사용</string>
+    <string name="settings_gamepad_mapping_listening_title">버튼 대기 중</string>
+    <string name="settings_gamepad_mapping_listening_desc">연결된 컨트롤러의 버튼을 눌러 %1$s에 할당하세요.</string>
+    <string name="settings_core_msaa">안티앨리어싱(MSAA)</string>
+    <string name="settings_help_msaa">멀티샘플 안티앨리어싱은 가장자리를 부드럽게 만듭니다. 샘플 수가 많을수록 GPU 부하가 커집니다. 변경 사항은 다음 게임 실행 시 적용됩니다.</string>
+    <string name="settings_gamepad_mapping_port">컨트롤러 %1$d</string>
 </resources>

@@ -85,7 +85,7 @@ struct State {
     FeatureState features;
     float res_multiplier;
     // see CurrentConfig::msaa_samples_override
-    int msaa_samples_override = 0;
+    int msaa_samples_override = 1;
     bool stretch_the_display_area;
     bool fullscreen = false;
 
@@ -192,6 +192,7 @@ struct State {
 
     // Non-owning pointer to the overlay display manager
     overlay::display_manager *overlay_manager = nullptr;
+    bool persist_shader_cache = true;
     bool show_compile_shaders = false;
 
     uint32_t m_shaders_compiled_count = 0;

@@ -1286,6 +1286,8 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
     /** Largest internal resolution multiplier the running session can switch to live; 0 if it cannot. */
     external fun getLiveResolutionLimit(): Float
 
+    external fun getLiveScreenFilterMask(): Int
+
     /** Internal resolution multiplier the running session renders at right now; 0 if none is running. */
     external fun getLiveResolutionMultiplier(): Float
 
@@ -1475,6 +1477,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
         }
         if (overlayMenuKeyHandler?.invoke(event) == true) return true
         if (rearTouchInput.key(event)) return true
+        if (event.keyCode != KeyEvent.KEYCODE_BACK && HostGamepads.onKey(event)) return true
         if (KeyboardMouseManager.handleKeyBindingCapture(event)) return true
         if (!nativeKeyboardRequested && KeyboardMouseManager.handleKeyEvent(event)) return true
         if (event.keyCode == KeyEvent.KEYCODE_BACK &&
@@ -1484,7 +1487,10 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
             if (nativeKeyboardRequested) { onScreenKeyboardFocusLost(); return true }
             if (overlayBackHandler?.invoke() == true) return true
         }
-        return super.dispatchKeyEvent(event)
+        if (super.dispatchKeyEvent(event)) return true
+        val surface = mSurface
+        return surface != null && surface.parent !== mLayout &&
+            HostGamepads.isGamepadSource(event.deviceId) && surface.onKey(surface, event.keyCode, event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
@@ -1503,7 +1509,9 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
                     KeyboardMouseManager.handleMouseMotionEvent(filtered)
                 if (keyboardMouseHandled) return true
             }
-            return super.dispatchGenericMotionEvent(filtered)
+            if (super.dispatchGenericMotionEvent(filtered)) return true
+            val surface = mSurface
+            return surface != null && surface.parent !== mLayout && surface.onGenericMotion(surface, filtered)
         } finally { rear.event?.recycle() }
     }
 

@@ -1159,9 +1159,11 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         std::fclose(off); // lab A/B switch: no decode timestamps
     } else
 #endif
-    decode_cost.init(device,
-        general_family_index < physical_device_queue_families.size() ? physical_device_queue_families[general_family_index].timestampValidBits : 0,
-        physical_device_properties.limits.timestampPeriod);
+    if (!driver_facts(gpu_caps.identity).fixed_texture_decode_budget) {
+        decode_cost.init(device, submit_timeline,
+            general_family_index < physical_device_queue_families.size() ? physical_device_queue_families[general_family_index].timestampValidBits : 0,
+            physical_device_properties.limits.timestampPeriod);
+    }
 
     // Get Queues
     general_queue = device.getQueue(general_family_index, 0);
@@ -1304,17 +1306,21 @@ static void publish_gpu_paths(VKState &s) {
 // system build in <files dir>/zero-copy-selftest.cache, so the test runs once per driver/system update. Never a vendor/device-name decision.
 static void select_mapping_method(VKState &s, const Config &cfg) {
     constexpr int test_version = 1; // bump when the test or its shader changes
-    const int requested = cfg.current_config.memory_mapping_override;
+    const int runtime_override = cfg.current_config.memory_mapping_override;
+    const int requested = runtime_override >= 0 ? runtime_override : configured_mapping_method(cfg.current_config.memory_mapping);
     s.zero_copy = {};
     s.zero_copy_verdict = ZeroCopyVerdict::NotRun;
     // the zero-copy buffer is the GPU reading guest RAM in place: only safe while the guest waits for its frame (the accurate sync objects,
     // high accuracy on); the hybrid sync of high accuracy off lets the game overwrite data in flight, so it takes the double buffer
     const bool guest_waits_for_gpu = s.features.gpu_sync_signal;
-    if (!(s.supported_mapping_methods_mask & (1 << mapping_method_native_buffer))) {
+    const int usable_mask = runtime_override >= 0 ? s.supported_mapping_methods_mask
+        : usable_mapping_methods(s.supported_mapping_methods_mask, driver_facts(s.gpu_caps.identity).stock_adreno,
+            guest_waits_for_gpu || s.gpu_forced.zero_copy);
+    if (!(usable_mask & (1 << mapping_method_native_buffer))) {
         s.zero_copy_source = "unsupported";
     } else if (!guest_waits_for_gpu && !s.gpu_forced.zero_copy) {
         s.zero_copy_source = "hybrid-sync";
-    } else if (s.gpu_forced.double_buffer || s.gpu_forced.no_mapping) {
+    } else if (s.gpu_forced.double_buffer || s.gpu_forced.no_mapping || (requested != mapping_method_auto && requested != mapping_method_native_buffer)) {
         s.zero_copy_source = "forced";
     } else {
         fs::path flag_dir = s.vita_fs_path;
@@ -1325,7 +1331,7 @@ static void select_mapping_method(VKState &s, const Config &cfg) {
         try {
             const auto chain = s.physical_device.getProperties2KHR<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDriverProperties>();
             const auto &driver = chain.get<vk::PhysicalDeviceDriverProperties>();
-            driver_info = std::string(driver.driverName.data()) + "/" + driver.driverInfo.data();
+            driver_info = driver_probe_cache_key(std::string(driver.driverName.data()) + "/" + driver.driverInfo.data());
         } catch (...) {
         }
         std::string system_build;
@@ -1394,11 +1400,11 @@ static void select_mapping_method(VKState &s, const Config &cfg) {
     // a passed self-test makes the native buffer selectable; it is chosen by default once zero_copy_mapping_default is on (gpu_caps.h)
     const bool zero_copy_selectable = s.zero_copy_verdict == ZeroCopyVerdict::Pass && (zero_copy_mapping_default || s.gpu_forced.zero_copy)
         && (guest_waits_for_gpu || s.gpu_forced.zero_copy);
-    const int chosen = choose_mapping_method(s.supported_mapping_methods_mask, requested, zero_copy_selectable, s.gpu_forced);
+    const int chosen = choose_mapping_method(usable_mask, requested, zero_copy_selectable, s.gpu_forced);
     s.mapping_method = static_cast<MappingMethod>(chosen);
     if (requested >= 0 && requested != chosen)
-        LOG_WARN("Memory mapping {} requested by the save state is unavailable here (supported mask 0x{:X}, zero-copy {}); using {}",
-            mapping_method_name(requested), s.supported_mapping_methods_mask, to_string(s.zero_copy_verdict), mapping_method_name(chosen));
+        LOG_WARN("Memory mapping {} requested by {} is unavailable (usable mask 0x{:X}, zero-copy {}); using {}",
+            mapping_method_name(requested), runtime_override >= 0 ? "save state" : "settings", usable_mask, to_string(s.zero_copy_verdict), mapping_method_name(chosen));
     s.mapping_paths = fmt::format(" mapping={} zero_copy={} zc_src={} zc_rd={:.2f} zc_wr={:.2f}", mapping_method_name(chosen), to_string(s.zero_copy_verdict),
         s.zero_copy_source, s.zero_copy.read_ratio, s.zero_copy.write_ratio);
     LOG_WARN("Memory mapping: {} (zero-copy {} from {}, supported mask 0x{:X})", mapping_method_name(chosen), to_string(s.zero_copy_verdict), s.zero_copy_source,
@@ -1423,7 +1429,7 @@ static void verify_local_read_road(VKState &s) {
     try {
         const auto chain = s.physical_device.getProperties2KHR<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDriverProperties>();
         const auto &driver = chain.get<vk::PhysicalDeviceDriverProperties>();
-        driver_info = std::string(driver.driverName.data()) + "/" + driver.driverInfo.data();
+        driver_info = driver_probe_cache_key(std::string(driver.driverName.data()) + "/" + driver.driverInfo.data());
     } catch (...) {
     }
     const std::string key = fmt::format("v{}|{}|{:x}:{:x}|{}|{}|roaa={}|ds={}", test_version, props.deviceName.data(), props.vendorID, props.deviceID, props.driverVersion,
@@ -1488,8 +1494,8 @@ static void verify_local_read_road(VKState &s) {
 
 // Decides features.split_fbfetch_between_draws (B025). The subpass-input fetch path is run once on the real driver (gpu_caps_selftest.h): two
 // consecutive fetching draws in one render pass instance against a CPU model. Pass = the split is not needed (it costs a store+load per
-// draw, Mali: Rayman 60 -> 31 fps); Fail or "could not run" = split (always correct). The result is cached per driver build in
-// <files dir>/fbfetch-selftest.cache so the test runs once per driver update. Never a vendor/device-name decision.
+// draw, Mali: Rayman 60 -> 31 fps); Fail or "could not run" = split. The result is cached per driver build in
+// <files dir>/fbfetch-selftest.cache so the test runs once per driver update.
 static void select_fbfetch_split(VKState &s) {
     namespace st = renderer::vulkan::selftest;
     constexpr int test_version = 5; // bump when the test or its shaders change (5: the overlap run; 3: the cache also keeps the one-draw order verdict; 4: the
@@ -1503,24 +1509,29 @@ static void select_fbfetch_split(VKState &s) {
     try {
         const auto chain = s.physical_device.getProperties2KHR<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDriverProperties>();
         const auto &driver = chain.get<vk::PhysicalDeviceDriverProperties>();
-        driver_info = std::string(driver.driverName.data()) + "/" + driver.driverInfo.data();
+        driver_info = driver_probe_cache_key(std::string(driver.driverName.data()) + "/" + driver.driverInfo.data());
     } catch (...) {
     }
     const auto &props = s.physical_device_properties;
     const std::string key = fmt::format("v{}|{}|{:x}:{:x}|{}|{}|roaa={}|raw={}", test_version, props.deviceName.data(), props.vendorID, props.deviceID, props.driverVersion, driver_info,
         s.pipeline_cache.uses_coherent_framebuffer_fetch() ? 1 : 0, s.features.preserve_f16_nan_as_u16 ? 1 : 0);
-    const fs::path cache_path = flag_dir / "fbfetch-selftest.cache";
+    // A failed ROAA probe retries with an input attachment. Keep both measurements.
+    const fs::path cache_path = flag_dir / (s.pipeline_cache.uses_coherent_framebuffer_fetch()
+        ? "fbfetch-roaa-selftest.cache"
+        : "fbfetch-selftest.cache");
 
     st::Result result = st::Result::NotRun;
     st::FbFetchReport report;
     const char *source = "selftest";
     bool decided = false;
     bool order_broken = false; // the one-draw run (overlapping primitives inside a draw) disagreed with the model
+    bool force_no_split = false;
 #if ECV_ORACLE
     if (fs::exists(flag_dir / "dbg-no-fbsplit")) {
         result = st::Result::Pass;
         source = "dbg-no-fbsplit";
         decided = true;
+        force_no_split = true;
     } else if (fs::exists(flag_dir / "dbg-force-fbsplit")) {
         result = st::Result::Fail;
         source = "dbg-force-fbsplit";
@@ -1531,7 +1542,8 @@ static void select_fbfetch_split(VKState &s) {
         try {
             std::ifstream in(cache_path.string());
             std::string cached_key, cached_result, cached_order;
-            if (in && std::getline(in, cached_key) && std::getline(in, cached_result) && std::getline(in, cached_order) && cached_key == key) {
+            if (in && std::getline(in, cached_key) && std::getline(in, cached_result) && std::getline(in, cached_order) && cached_key == key
+                && (cached_order == "order=ok" || cached_order == "order=broken")) {
                 result = cached_result == "pass" ? st::Result::Pass : (cached_result == "fail" ? st::Result::Fail : st::Result::NotRun);
                 if (result != st::Result::NotRun) {
                     source = "cache";
@@ -1585,7 +1597,16 @@ static void select_fbfetch_split(VKState &s) {
         select_fbfetch_split(s); // the key now says roaa=0: the input-attachment rung gets its own measurement
         return;
     }
-    s.features.split_fbfetch_between_draws = result != st::Result::Pass;
+    // B025: Gravity Rush needs the split even when the startup probe passes. Forcing it on other games
+    // breaks Uncharted's lighting and can add a large black rectangle during gameplay.
+    const std::string_view title_id = s.current_title_id;
+    const bool gravity_rush = title_id == "PCSA00011" || title_id == "PCSC00002" || title_id == "PCSD00003"
+        || title_id == "PCSD00035" || title_id == "PCSF00024";
+    const bool split_for_gravity_rush = gravity_rush && !force_no_split && !s.use_dynamic_rendering
+        && needs_adreno_fbfetch_pass_split(s.gpu_caps.identity, props.deviceName.data());
+    s.features.split_fbfetch_between_draws = result != st::Result::Pass || split_for_gravity_rush;
+    if (split_for_gravity_rush)
+        LOG_INFO("Framebuffer fetch: splitting consecutive Gravity Rush draws on the Qualcomm Adreno 8xx Vulkan driver");
     // Overlapping primitives inside ONE fetching draw: without ROAA nothing orders their destination reads (Vulkan leaves it undefined; the Vita
     // reads the latest value). Where the one-draw run disagreed with the model, every fetching draw is issued one primitive at a time with the
     // in-pass self-dependency between them (scene.cpp draw), the barrier the draw-to-draw runs proved. The dynamic road only stands after its
@@ -1622,6 +1643,7 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
 
     // high accuracy off = the faster, less accurate paths (no shader interlock, sync objects signalled when the command is processed);
     // debug flag files ecv-force-path-acc-{interlock,sync,all} switch one mechanism off whatever the option says
+    persist_shader_cache = cfg.current_config.shader_cache;
     const bool use_high_accuracy = cfg.current_config.high_accuracy;
     const bool acc_interlock = use_high_accuracy && !gpu_forced.acc_interlock;
     const bool acc_sync = use_high_accuracy && !gpu_forced.acc_sync;
@@ -2128,13 +2150,15 @@ void VKState::swap_window() {
         logging::flush();
     }
 
+    if (!persist_shader_cache)
+        return;
+
     // look once a frame if we need to save the pipeline cache
     const auto time_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
     uint64_t save_due = pipeline_cache.next_pipeline_cache_save.load();
     if (static_cast<uint64_t>(time_s) >= save_due) {
         pipeline_cache.save_pipeline_cache();
-    flush_shader_cache_writes();
 
         // a worker that compiled a pipeline during the save has set a later deadline: it stays
         pipeline_cache.next_pipeline_cache_save.compare_exchange_strong(save_due, std::numeric_limits<uint64_t>::max());
@@ -2212,7 +2236,7 @@ int VKState::get_supported_filters() {
 void VKState::set_screen_filter(const std::string_view &filter) {
     if (filter == "FSR" && !support_fsr) {
         LOG_WARN("Trying to enable FSR but the GPU does not support it");
-        renderer::send_single_command(*this, nullptr, renderer::CommandOpcode::SetScreenFilter, false, new std::string());
+        renderer::send_single_command(*this, nullptr, renderer::CommandOpcode::SetScreenFilter, false, new std::string("Bilinear"));
         return;
     }
 
@@ -2679,10 +2703,9 @@ std::optional<uint64_t> VKState::next_mapping_start(const uint64_t address) cons
 
 uint64_t VKState::copy_mirrors_to_guest(const MemState &mem, const Address first, const uint32_t row_stride, const uint32_t row_bytes, const uint32_t row_count) {
     uint64_t copied = 0;
-    for (uint32_t row = 0; row < row_count; row++) {
-        const uint64_t row_start = static_cast<uint64_t>(first) + static_cast<uint64_t>(row) * row_stride;
+    const auto copy_range = [&](uint64_t start, uint64_t size) {
         for_each_mapped_part(
-            row_start, row_bytes, [this](uint64_t a) { return mapping_span_at(a); }, [this](uint64_t a) { return next_mapping_start(a); },
+            start, size, [this](uint64_t a) { return mapping_span_at(a); }, [this](uint64_t a) { return next_mapping_start(a); },
             [&](const GuestSpan &span, uint64_t part, uint64_t bytes) {
                 const auto it = mapped_memories.find(static_cast<Address>(span.start));
                 if (it == mapped_memories.end() || !std::holds_alternative<vkutil::Buffer>(it->second.buffer_impl))
@@ -2691,7 +2714,12 @@ uint64_t VKState::copy_mirrors_to_guest(const MemState &mem, const Address first
                 std::memcpy(Ptr<uint8_t>(static_cast<Address>(part)).get(mem), src, bytes);
                 copied += bytes;
             });
-    }
+    };
+    if (row_stride == row_bytes)
+        copy_range(first, static_cast<uint64_t>(row_count) * row_bytes);
+    else
+        for (uint32_t row = 0; row < row_count; row++)
+            copy_range(static_cast<uint64_t>(first) + static_cast<uint64_t>(row) * row_stride, row_bytes);
     return copied;
 }
 
@@ -2904,6 +2932,7 @@ void VKState::preclose_action() {
     log_shader_cache_summary("session end");
     pipeline_cache.save_pipeline_cache();
     pipeline_cache.prewarm_stop();
+    flush_shader_cache_writes();
 }
 
 BufferTrapping::BufferTrapping(VKState &state)

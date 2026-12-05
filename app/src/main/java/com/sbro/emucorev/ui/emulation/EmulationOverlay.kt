@@ -2,6 +2,10 @@
 
 package com.sbro.emucorev.ui.emulation
 
+import com.sbro.emucorev.ui.common.formatPlayDuration
+import com.sbro.emucorev.core.PerformanceStatsBridge
+import com.sbro.emucorev.core.vita.HostActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import com.sbro.emucorev.core.AppAnalytics
 import com.sbro.emucorev.core.LabSession
 import android.annotation.SuppressLint
@@ -111,6 +115,7 @@ import com.sbro.emucorev.core.CheatBridge
 import com.sbro.emucorev.core.CheatOperationQueue
 import com.sbro.emucorev.ui.cheats.cheatPackFingerprint
 import com.sbro.emucorev.core.KeyboardMouseManager
+import com.sbro.emucorev.core.GamepadBindingRules
 import com.sbro.emucorev.core.SaveStateResult
 import com.sbro.emucorev.core.ScreenshotPublisher
 import com.sbro.emucorev.core.VitaLaunchBridge
@@ -131,6 +136,7 @@ import com.sbro.emucorev.data.TouchControlVisualStyle
 import com.sbro.emucorev.ui.common.VectorAnalogStick
 import com.sbro.emucorev.ui.common.VectorOverlayButton
 import com.sbro.emucorev.ui.settings.KeyboardMouseSettingsDialog
+import com.sbro.emucorev.ui.settings.GamepadMappingDialog
 import java.io.File
 import com.sbro.emucorev.core.ConfigOverrides
 import com.sbro.emucorev.core.ProfileWriteQueue
@@ -199,6 +205,7 @@ fun EmulationOverlayHost(
     }
     val globalKeyboardMouseSettings by KeyboardMouseManager.globalSettings.collectAsState()
     var showKeyboardMouseSettings by remember(gameId) { mutableStateOf(false) }
+    var showGamepadMapping by remember(gameId) { mutableStateOf(false) }
     LaunchedEffect(keyboardMouseOverride) {
         KeyboardMouseManager.setPerGameOverride(keyboardMouseOverride)
     }
@@ -206,8 +213,14 @@ fun EmulationOverlayHost(
     var controlsEditMode by remember { mutableStateOf(false) }
     var editorProfileRevision by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
+    val secondDisplaySession = remember(activity, gameId) {
+        SecondaryDisplaySession().apply {
+            gameplaySurface = HostActivity.mSurface
+        }
+    }
     // Largest internal resolution the running session can switch to (0 = not switchable live).
     var liveResolutionLimit by remember { mutableFloatStateOf(0f) }
+    var screenFilterMask by remember { mutableIntStateOf(LiveGraphicsSettings.BASIC_FILTER_MASK) }
     var resolutionApplying by remember { mutableStateOf(false) }
     var liveResolution by remember { mutableFloatStateOf(0f) }
     val showQuickBar by appPreferences.showEmulationQuickBarFlow.collectAsState(
@@ -556,7 +569,9 @@ fun EmulationOverlayHost(
         val after = transform(before)
         config = after
         profileWriter.submit(after, ConfigOverrides.changed(before, after))
-        activity.updateGamepadRuntimeInputSettings(config)
+        activity.updateGamepadRuntimeInputSettings(after.copy(gamepadBindings = GamepadBindingRules.merge(
+            initialProfile.globalGamepadBindings, after.gamepadBindings
+        )))
     }
 
     fun applyRuntimeCoreSettings() {
@@ -572,6 +587,7 @@ fun EmulationOverlayHost(
     // Read once at session start (so the row is ready when the menu opens) and again on every open.
     LaunchedEffect(menuOpen) {
         liveResolutionLimit = withContext(Dispatchers.Default) { activity.getLiveResolutionLimit() }
+        screenFilterMask = withContext(Dispatchers.Default) { activity.getLiveScreenFilterMask() }
         liveResolution = withContext(Dispatchers.Default) { activity.getLiveResolutionMultiplier() }
         if (menuOpen && BuildConfig.DEBUG) Log.d("EmulationMenu", "menu resolution live=$liveResolution profile=${config.resolutionMultiplier} limit=$liveResolutionLimit")
     }
@@ -877,6 +893,7 @@ fun EmulationOverlayHost(
                 }
             },
             onOpenKeyboardMouseSettings = { showKeyboardMouseSettings = true },
+            onOpenGamepadMapping = { showGamepadMapping = true },
             onResetOverlay = {
                 editorProfileRevision++
                 controlLayoutRepository.reset()
@@ -901,6 +918,7 @@ fun EmulationOverlayHost(
                 persistConfig { it.copy(audioVolume = volume) }
                 activity.setAudioVolume(volume)
             },
+            screenFilterMask = screenFilterMask,
             liveResolutionLimit = liveResolutionLimit,
             resolutionApplying = resolutionApplying,
             liveResolution = liveResolution,
@@ -1016,6 +1034,43 @@ fun EmulationOverlayHost(
             onQuickLoadState = { requestQuickLoad() }
         )
 
+        val companionSaveReady = gameId.isNotBlank() && !saveStateBusy && !waitingForStateFrame && !launchStateLoading.active
+        SecondDisplayHost(
+            session = secondDisplaySession,
+            active = activity.isGameSession && gameId.isNotBlank() && !activity.exitInProgress,
+            game = CompanionGame(
+                title = gameTitle,
+                artwork = gameIconPath,
+                paused = effectivePaused,
+                timePlayed = stringResource(R.string.play_time_current_session, formatPlayDuration(sessionElapsedMs)),
+                slotLabel = when {
+                    !companionSaveReady -> null
+                    selectedSaveStateSlot == SaveStateRepository.QUICK_SLOT -> stringResource(R.string.emulation_savestate_quick_label)
+                    else -> stringResource(R.string.companion_slot_label, selectedSaveStateSlot)
+                }
+            ),
+            actions = CompanionActions(
+                pause = menuCallbacks.onPauseToggle,
+                openMenu = {
+                    menuOpen = !menuOpen
+                    menuButtonVisible = true
+                },
+                exit = menuCallbacks.onExit,
+                save = { menuCallbacks.onSaveStateSave(selectedSaveStateSlot) }.takeIf { companionSaveReady },
+                load = { menuCallbacks.onSaveStateLoad(selectedSaveStateSlot) }.takeIf {
+                    companionSaveReady && saveStateSlots.any { it.slot == selectedSaveStateSlot && it.exists }
+                },
+                changeSlot = { offset ->
+                    val slots = SaveStateRepository.SLOT_ORDER
+                    val index = slots.indexOf(selectedSaveStateSlot).coerceAtLeast(0)
+                    menuCallbacks.onSaveStateSlotSelected(slots[(index + offset).coerceIn(slots.indices)])
+                },
+                toggleControls = menuCallbacks.onControlsVisibility,
+                controlsVisible = controlsVisible
+            ),
+            sampleFps = { PerformanceStatsBridge.snapshot().fps?.toString() }
+        )
+
         AnimatedVisibility(
             visible = showQuickBar && !activity.exitInProgress && !nativeImeActive && !controlsEditMode && menuButtonVisible &&
                 !saveStateBusy && !waitingForStateFrame && pendingSaveStateAction == null,
@@ -1069,28 +1124,30 @@ fun EmulationOverlayHost(
                             .align(if (useSidePanel) Alignment.CenterEnd else Alignment.BottomCenter)
                             .padding(start = if (useSidePanel) 0.dp else 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp)
                     ) {
-                        EmulationGameMenu(
-                            gameTitle = gameTitle,
-                            gameId = gameId,
-                            gameIconPath = gameIconPath,
-                            config = config,
-                            cheats = cheatSnapshot,
-                            cheatsAvailable = CHEATS_ENABLED,
-                            saveStates = SaveStateMenuState(
-                                slots = saveStateSlots,
-                                selectedSlot = selectedSaveStateSlot,
-                                busy = saveStateBusy,
-                                busySaving = saveStateBusySaving || autoSaving,
-                                canInteract = !activity.exitInProgress
-                            ),
-                            paused = effectivePaused,
-                            sessionElapsedMs = sessionElapsedMs,
-                            expandHorizontally = useSidePanel,
-                            layoutStyle = customization.gameMenuLayoutStyle,
-                            physicalGamepadConnected = hasPhysicalGamepad,
-                            controlsVisible = controlsVisible,
-                            callbacks = menuCallbacks
-                        )
+                        CompositionLocalProvider(LocalSecondaryDisplaySession provides secondDisplaySession) {
+                            EmulationGameMenu(
+                                gameTitle = gameTitle,
+                                gameId = gameId,
+                                gameIconPath = gameIconPath,
+                                config = config,
+                                cheats = cheatSnapshot,
+                                cheatsAvailable = CHEATS_ENABLED,
+                                saveStates = SaveStateMenuState(
+                                    slots = saveStateSlots,
+                                    selectedSlot = selectedSaveStateSlot,
+                                    busy = saveStateBusy,
+                                    busySaving = saveStateBusySaving || autoSaving,
+                                    canInteract = !activity.exitInProgress
+                                ),
+                                paused = effectivePaused,
+                                sessionElapsedMs = sessionElapsedMs,
+                                expandHorizontally = useSidePanel,
+                                layoutStyle = customization.gameMenuLayoutStyle,
+                                physicalGamepadConnected = hasPhysicalGamepad,
+                                controlsVisible = controlsVisible,
+                                callbacks = menuCallbacks
+                            )
+                        }
                     }
                     ConfirmDialogs()
                 }
@@ -1100,6 +1157,16 @@ fun EmulationOverlayHost(
         NativeImeOverlay(activity)
 
         if (!menuOpen) ConfirmDialogs()
+
+        if (showGamepadMapping && menuOpen) {
+            GamepadMappingDialog(
+                config = config,
+                globalBindings = initialProfile.globalGamepadBindings,
+                onChange = { bindings -> persistConfig { it.copy(gamepadBindings = bindings) } },
+                inGame = true,
+                onDismiss = { showGamepadMapping = false }
+            )
+        }
 
         if (showKeyboardMouseSettings) {
             KeyboardMouseSettingsDialog(

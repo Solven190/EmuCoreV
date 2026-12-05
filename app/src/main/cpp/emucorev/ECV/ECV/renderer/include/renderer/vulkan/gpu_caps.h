@@ -5,12 +5,30 @@
 // branches on vendor id or device name. Every path has a correct fallback further down its ladder.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
 
 namespace renderer::vulkan {
+
+// Driver properties are allowed to contain line breaks; the probe caches store one key per line.
+inline std::string driver_probe_cache_key(std::string_view identity) {
+    std::string key;
+    key.reserve(identity.size());
+    for (const char c : identity) {
+        if (c == '\\')
+            key += "\\\\";
+        else if (c == '\r')
+            key += "\\r";
+        else if (c == '\n')
+            key += "\\n";
+        else
+            key += c;
+    }
+    return key;
+}
 
 // ---- driver identity and named rules --------------------------------------------------------------------------------------------
 // Driver facts are keyed by vendorID + VkDriverId (+ driver version ranges), never by a model name. A driver we have no rule family for
@@ -109,10 +127,13 @@ inline constexpr uint32_t vendor_id_nvidia = 0x10DE;
 struct DriverFacts {
     // adrenotools can replace the system driver: any Qualcomm GPU, stock blob or Turnip
     bool custom_driver_capable = false;
+    bool stock_adreno = false;
     // stock Adreno blob: under heavy load it drops a render pass that also draws ImGui, so the GUI gets its own pass
     bool present_gui_in_own_pass = false;
     // Turnip: swapchain images are created without storage usage
     bool swapchain_storage_unsupported = false;
+    // Arm's stock Mali driver can lose the device during a burst of adaptive texture-decode submissions.
+    bool fixed_texture_decode_budget = false;
     // NVIDIA refuses a queue global priority above normal
     bool queue_global_priority_unsupported = false;
     // desktop NVIDIA: mprotect works on buffers imported with VK_EXT_external_memory_host
@@ -132,14 +153,41 @@ inline DriverFacts driver_facts(const GpuIdentity &id) {
         stock_adreno = (id.driver_version >> 22) >= 100;
         turnip = !stock_adreno;
     }
+    f.stock_adreno = stock_adreno;
     f.present_gui_in_own_pass = stock_adreno;
     f.swapchain_storage_unsupported = turnip;
+    f.fixed_texture_decode_budget = family == DriverFamily::ArmProprietary;
     f.queue_global_priority_unsupported = id.vendor_id == vendor_id_nvidia;
     f.mprotect_on_imported_host_memory = id.vendor_id == vendor_id_nvidia || family == DriverFamily::NvidiaProprietary;
     return f;
 }
 
+inline bool needs_adreno_fbfetch_pass_split(const GpuIdentity &id, std::string_view name) {
+    if (!driver_facts(id).stock_adreno || !name.starts_with("Adreno"))
+        return false;
+    name.remove_prefix(std::string_view("Adreno").size());
+    name.remove_prefix(std::min(name.find_first_not_of(" \t"), name.size()));
+    if (name.starts_with("(TM)")) {
+        name.remove_prefix(std::string_view("(TM)").size());
+        name.remove_prefix(std::min(name.find_first_not_of(" \t"), name.size()));
+    }
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    return name.size() >= 3 && name[0] == '8' && digit(name[1]) && digit(name[2])
+        && (name.size() == 3 || !digit(name[3]));
+}
+
+inline bool needs_mali_fence_tracking(const GpuIdentity &id, std::string_view name) {
+    if (classify_driver(id) != DriverFamily::ArmProprietary)
+        return false;
+    // Killzone can lose the device on the G57 timeline path. Use fences there and on older Bifrost GPUs.
+    constexpr std::array<std::string_view, 7> models = {
+        "Mali-G31", "Mali-G51", "Mali-G52", "Mali-G57", "Mali-G71", "Mali-G72", "Mali-G76"
+    };
+    return std::ranges::find(models, name.substr(0, name.find(' '))) != models.end();
+}
+
 // Memory mapping method values (renderer MappingMethod) and their stable names (capture manifest, ECVLAB `paths` line).
+inline constexpr int mapping_method_auto = -1;
 inline constexpr int mapping_method_disabled = 0;
 inline constexpr int mapping_method_double_buffer = 1;
 inline constexpr int mapping_method_external_host = 2;
@@ -147,6 +195,7 @@ inline constexpr int mapping_method_page_table = 3;
 inline constexpr int mapping_method_native_buffer = 4;
 inline const char *mapping_method_name(int method) {
     switch (method) {
+    case mapping_method_auto: return "auto";
     case mapping_method_disabled: return "disabled";
     case mapping_method_double_buffer: return "double-buffer";
     case mapping_method_external_host: return "external-host";
@@ -243,6 +292,7 @@ struct GpuCaps {
     // --- synchronisation ---
     bool sync2 = false; // VK_KHR_synchronization2 enabled + feature
     bool timeline_semaphore = false; // feature (core 1.2 / VK_KHR_timeline_semaphore) enabled
+    bool require_fence_tracking = false;
     // --- programmable blending / framebuffer fetch ---
     bool roaa_color = false; // VK_EXT/ARM_rasterization_order_attachment_access: rasterizationOrderColorAttachmentAccess
     bool shader_interlock = false; // VK_EXT_fragment_shader_interlock (fragmentShaderSampleInterlock) + fragmentStoresAndAtomics
@@ -367,6 +417,21 @@ struct ForcedPaths {
 //   else disabled (guest buffers copied per draw).
 // A requested method (save state / host replay) is honoured when offered; the native buffer only with a passed self-test, and no
 // zero-copy method while the double-buffer tier is forced.
+inline int configured_mapping_method(std::string_view name) {
+    for (int method = mapping_method_auto; method <= mapping_method_native_buffer; ++method) {
+        if (name == mapping_method_name(method))
+            return method;
+    }
+    return mapping_method_page_table;
+}
+
+// The proprietary Adreno driver can crash on mapped host-visible device-local allocations.
+inline int usable_mapping_methods(int supported_mask, bool stock_adreno, bool guest_waits_for_gpu) {
+    if (stock_adreno || !guest_waits_for_gpu)
+        supported_mask &= ~((1 << mapping_method_page_table) | (1 << mapping_method_native_buffer));
+    return supported_mask;
+}
+
 inline int choose_mapping_method(int supported_mask, int requested = -1, bool zero_copy_verified = false, const ForcedPaths &f = {}) {
     const auto offered = [&](int m) { return m >= 0 && m < 31 && (supported_mask & (1 << m)) != 0; };
     if (f.no_mapping)
@@ -416,7 +481,7 @@ inline Strategy choose_strategy(const GpuCaps &c, const ForcedPaths &f = {}) {
         if (rule_matches(r, c.identity))
             s.rule_effects |= 1u << static_cast<unsigned>(r.effect);
     s.barriers = (c.sync2 && !f.legacy_barriers) ? BarrierStyle::Sync2 : BarrierStyle::Legacy;
-    s.submit = (c.timeline_semaphore && !f.fences) ? SubmitTracking::TimelineSemaphore : SubmitTracking::Fences;
+    s.submit = (c.timeline_semaphore && !c.require_fence_tracking && !f.fences) ? SubmitTracking::TimelineSemaphore : SubmitTracking::Fences;
     s.transient = (c.lazily_allocated_memory && !f.normal_memory) ? TransientMemory::Lazy : TransientMemory::Normal;
     const bool dr = c.dynamic_rendering && c.dynamic_rendering_local_read && !f.render_pass;
     s.render_path = dr ? RenderPath::DynamicRendering : RenderPath::RenderPass;

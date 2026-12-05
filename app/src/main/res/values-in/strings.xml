@@ -13,7 +13,7 @@
     <string name="home_open_catalog">Jelajahi katalog</string>
     <string name="home_choose_packages">Pilih folder paket</string>
     <string name="home_empty_library_title">Belum ada game terpasang</string>
-    <string name="home_empty_library_body">Pasang firmware, pasang paket pembaruan firmware, dan tambahkan game Anda di layar Game. Game akan muncul di sini secara otomatis.</string>
+    <string name="home_empty_library_body">Pasang firmware dasar dan paket font sistem, lalu tambahkan game Anda di layar Game. Game akan muncul di sini secara otomatis.</string>
     <string name="home_recent_titles_title">Terakhir dimainkan</string>
     <string name="home_disclaimer_title">Tentang EmuCoreV</string>
     <string name="home_disclaimer_body">EmuCoreV adalah emulator PS Vita untuk Android yang menggunakan inti ECV.</string>
@@ -24,11 +24,11 @@
     <string name="onboarding_page_3_title">Katalog bawaan</string>
     <string name="onboarding_page_3_body">Jelajahi sampul, tangkapan layar, video, dan detail game dalam satu tempat.</string>
     <string name="onboarding_page_4_title">Hampir siap</string>
-    <string name="onboarding_page_4_body">Pasang firmware dasar dan paket pembaruan firmware sebelum menjalankan game.</string>
+    <string name="onboarding_page_4_body">Pasang firmware dasar dan paket font sistem sebelum menjalankan game.</string>
     <string name="onboarding_firmware_title">Firmware dasar</string>
     <string name="onboarding_firmware_desc">Pasang paket firmware PS Vita utama sebelum menjalankan game apa pun.</string>
-    <string name="onboarding_firmware_update_title">Paket pembaruan firmware</string>
-    <string name="onboarding_firmware_update_desc">Pasang paket firmware kedua agar emulator memiliki semua file sistem yang diperlukan.</string>
+    <string name="onboarding_firmware_update_title">Paket font sistem</string>
+    <string name="onboarding_firmware_update_desc">Pasang font sistem PS Vita agar teks dapat ditampilkan di antarmuka sistem.</string>
     <string name="onboarding_packages_title">Folder paket</string>
     <string name="onboarding_packages_desc">Pilih folder tempat file paket Vita Anda disimpan.</string>
     <string name="onboarding_storage_title">Penyimpanan emulator</string>
@@ -37,7 +37,7 @@
     <string name="onboarding_choose_folder">Pilih folder</string>
     <string name="onboarding_status_pick_folder">Pilih folder paket untuk menyelesaikan penyiapan.</string>
     <string name="onboarding_status_install_firmware">Pasang paket firmware dasar.</string>
-    <string name="onboarding_status_install_firmware_update">Pasang paket pembaruan firmware.</string>
+    <string name="onboarding_status_install_firmware_update">Pasang paket font sistem.</string>
     <string name="onboarding_status_ready">Penyiapan selesai.</string>
     <string name="onboarding_firmware_download">Unduh</string>
     <string name="onboarding_firmware_cancel_download">Batal</string>
@@ -355,8 +355,8 @@
     <string name="settings_core_overlay_opacity_label">Opasitas overlay</string>
     <string name="settings_core_overlay_opacity_value">%1$d%%</string>
     <string name="settings_core_screen_filter_label">Filter layar</string>
-    <string name="settings_filter_bilinear">Bilinear</string>
-    <string name="settings_filter_nearest">Tetangga terdekat</string>
+    <string name="settings_gpu_memory_mapping">Pemetaan memori GPU</string>
+    <string name="settings_help_gpu_memory_mapping">Pilih cara GPU mengakses memori yang diemulasikan. Jika mode tidak tersedia, perender memakai mode yang kompatibel. Mulai ulang game untuk menerapkan perubahan.</string>
     <string name="settings_core_anisotropic_label">Pemfilteran anisotropik</string>
     <string name="settings_core_anisotropic_value">%1$dx</string>
     <string name="settings_core_async_pipeline">Kompilasi pipeline asinkron</string>
@@ -677,7 +677,7 @@
     <string name="core_install_pkg_missing_zrif">Masukkan kunci zRIF, atau pasang RIF/work.bin yang sesuai sebelum memilih file PKG.</string>
     <string name="core_install_pkg_unsupported">Pilih file PKG yang didukung.</string>
     <string name="game_launch_requires_firmware">Pasang firmware dasar sebelum meluncurkan game.</string>
-    <string name="game_launch_requires_firmware_update">Pasang paket pembaruan firmware sebelum meluncurkan game.</string>
+    <string name="game_launch_requires_firmware_update">Pasang paket font sistem sebelum menjalankan game.</string>
     <string name="install_dialog_title_generic">Pemasangan</string>
     <string name="install_dialog_title_firmware">Memasang firmware</string>
     <string name="install_dialog_title_license">Memasang lisensi</string>
@@ -733,7 +733,7 @@
     <string name="setup_runtime_bridge">Status inti</string>
     <string name="setup_runtime_bridge_ready">Emulator siap.</string>
     <string name="setup_firmware_title">Pasang firmware</string>
-    <string name="setup_firmware_body">Gunakan ini jika Anda mengubah penyimpanan emulator, melewati orientasi, atau perlu memasang ulang paket firmware dasar atau pembaruan.</string>
+    <string name="setup_firmware_body">Gunakan opsi ini jika Anda mengubah lokasi penyimpanan emulator, melewati penyiapan awal, atau perlu memasang ulang firmware dasar atau paket font sistem.</string>
     <string name="setup_firmware_button">Pilih PUP firmware</string>
     <string name="setup_content_title">Pasang VPK atau ZIP</string>
     <string name="setup_content_body">Gunakan ini untuk arsip game yang sudah berisi semua data pemasangan yang diperlukan. Jika VPK atau ZIP yang valid gagal karena pengemasan arsip, coba opsi perbaikan.</string>
@@ -2149,4 +2149,37 @@
     <string name="native_ui_set_signup">Daftar</string>
     <string name="native_ui_set_edition_suffix" translatable="false">EmuCoreV Edition</string>
     <string name="native_ui_clear_all">Hapus Semua</string>
+
+    <string name="settings_external_display_connected">Terhubung: %1$s</string>
+    <string name="settings_dual_screen_tab">Layar kedua</string>
+    <string name="settings_companion_display_mode">Layar pendamping</string>
+    <string name="settings_companion_display_mode_desc">Pilih apa yang ditampilkan di layar kedua untuk konsol satu layar.</string>
+    <string name="settings_companion_mode_dashboard">Dasbor</string>
+    <string name="settings_companion_mode_info">Info &amp; statistik</string>
+    <string name="settings_companion_mode_off">Mati</string>
+    <string name="settings_companion_show_performance">Tampilkan statistik performa</string>
+    <string name="settings_companion_mode_dashboard_note">Menampilkan slot simpan, tindakan cepat, dan statistik opsional di layar kedua.</string>
+    <string name="settings_companion_mode_info_note">Menampilkan sampul game dan statistik sesi tanpa tombol—cocok untuk monitor eksternal atau TV.</string>
+    <string name="settings_companion_mode_off_note">Membiarkan layar kedua nonaktif saat memainkan konsol satu layar.</string>
+    <string name="companion_slot_label">Slot %1$d</string>
+    <string name="companion_status_running">Berjalan</string>
+    <string name="companion_status_paused">Dijeda</string>
+    <string name="companion_sound_on">Suara aktif</string>
+    <string name="companion_sound_muted">Bisukan</string>
+    <string name="companion_speed_normal">Kecepatan 1×</string>
+    <string name="companion_speed_fast">Tanpa batas</string>
+    <string name="settings_dual_screen_gameplay">Tampilkan game di layar kedua</string>
+    <string name="settings_gamepad_mapping_title">Pemetaan Tombol Gamepad</string>
+    <string name="settings_gamepad_mapping_connected">Pengontrol terhubung: %1$s</string>
+    <string name="settings_gamepad_mapping_disconnected">Sambungkan gamepad fisik untuk menguji dan memetakan ulang tombol.</string>
+    <string name="settings_gamepad_mapping_reset_title">Reset Pemetaan Gamepad</string>
+    <string name="settings_gamepad_mapping_reset_desc">Kembalikan tata letak tombol fisik bawaan/default.</string>
+    <string name="settings_gamepad_mapping_configure">Konfigurasikan pemetaan</string>
+    <string name="settings_gamepad_mapping_game_desc">Perubahan di sini hanya disimpan untuk game ini. Tombol tanpa penimpaan menggunakan tata letak global.</string>
+    <string name="settings_gamepad_mapping_use_global">Gunakan pemetaan global</string>
+    <string name="settings_gamepad_mapping_listening_title">Menunggu Tombol</string>
+    <string name="settings_gamepad_mapping_listening_desc">Tekan tombol pada pengontrol yang tersambung untuk mengikatnya ke %1$s.</string>
+    <string name="settings_core_msaa">Penghalusan tepi (MSAA)</string>
+    <string name="settings_help_msaa">Antialiasing multisampel memperhalus tepi. Lebih banyak sampel menambah beban GPU. Perubahan berlaku saat game dijalankan lagi.</string>
+    <string name="settings_gamepad_mapping_port">Kontroler %1$d</string>
 </resources>

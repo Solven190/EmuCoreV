@@ -659,8 +659,9 @@ void VKContext::split_prerender() {
         state.log_device_fault();
         throw;
     }
-    cmdbuffers_to_submit.clear();
     state.wait_submit_if_backpressure(timeline_value);
+    state.decode_cost.on_submit(cmdbuffers_to_submit, timeline_value);
+    cmdbuffers_to_submit.clear();
     if (timeline_value != 0)
         state.texture_cache.stamp_staging(timeline_value);
     prerender_decode_bytes = 0;
@@ -1355,6 +1356,7 @@ void VKContext::abandon_empty_recording() {
         return;
     if (in_renderpass)
         stop_render_pass();
+    state.decode_cost.discard(prerender_cmd);
     prerender_cmd.end();
     render_cmd.end();
     prerender_cmd = nullptr;
@@ -1489,8 +1491,9 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
         state.log_device_fault();
         throw;
     }
-    cmdbuffers_to_submit.clear();
     state.wait_submit_if_backpressure(timeline_value);
+    state.decode_cost.on_submit(cmdbuffers_to_submit, timeline_value);
+    cmdbuffers_to_submit.clear();
     transfer_unsubmitted = false;
     state.frame().rendered_fences.push_back(fence);
     // texture images dropped since the previous submit are freed once this submit completed (texture_memory.h)
@@ -1615,13 +1618,17 @@ std::optional<BufferSyncRequest> VKContext::make_buffer_sync_request(const Color
         || info.post_sync_x0 != 0 || info.post_sync_y0 != 0
         || info.post_sync_width < info.original_width
         || info.post_sync_height < info.original_height;
-    if (partial_sync) {
-        const uint32_t bpp = gxm::bits_per_pixel(info.format) / 8;
-        const uint32_t row_stride_bytes = info.stride_bytes;
-        const int32_t x0 = info.post_sync_x0;
-        const int32_t y0 = info.post_sync_y0;
-        const uint32_t width = info.post_sync_width;
-        const uint32_t height = info.post_sync_height;
+    const uint32_t bpp = gxm::bits_per_pixel(info.format) / 8;
+    const uint32_t row_stride_bytes = info.stride_bytes;
+    const bool padded_rows = !info.need_post_surface_sync && bpp != 0 && info.original_width != 0
+        && static_cast<uint64_t>(info.original_width) * bpp < row_stride_bytes;
+    // The image-to-buffer copy only writes the texels in each row. The guest's padding bytes can
+    // be newer than the mirror and copying them also consumes read bandwidth on uncached memory.
+    if (partial_sync || padded_rows) {
+        const int32_t x0 = partial_sync ? info.post_sync_x0 : 0;
+        const int32_t y0 = partial_sync ? info.post_sync_y0 : 0;
+        const uint32_t width = partial_sync ? info.post_sync_width : info.original_width;
+        const uint32_t height = partial_sync ? info.post_sync_height : info.original_height;
         const bool rect_in_bounds = bpp != 0 && x0 >= 0 && y0 >= 0
             && static_cast<uint32_t>(x0) <= info.original_width
             && static_cast<uint32_t>(y0) <= info.original_height
@@ -1645,7 +1652,7 @@ std::optional<BufferSyncRequest> VKContext::make_buffer_sync_request(const Color
                 static_cast<uint32_t>(row_bytes64),
                 height };
         }
-        LOG_ERROR("Skipping invalid partial surface buffer sync");
+        LOG_ERROR("Skipping invalid strided surface buffer sync");
         return std::nullopt;
     }
     return BufferSyncRequest{ info.data.address(), static_cast<uint32_t>(info.total_bytes) };

@@ -15,12 +15,14 @@ data class VitaCoreConfig(
     val showLiveAreaScreen: Boolean = false,
     val customDriverName: String = "",
     val resolutionMultiplier: Float = 1.0f,
+    val msaaSamples: Int = MSAA_OFF,
     // The accurate GPU paths (shader interlock, sync objects signalled from GPU completion, exact surface copies); off = faster.
-    val highAccuracy: Boolean = false,
-    val screenFilter: String = "Bilinear",
+    val highAccuracy: Boolean = true,
+    val memoryMapping: String = GpuMemoryMapping.DEFAULT,
+    val screenFilter: String = LiveGraphicsSettings.DEFAULT_SCREEN_FILTER,
     val anisotropicFiltering: Int = 1,
-    val asyncPipelineCompilation: Boolean = true,
-    val showCompileShaders: Boolean = false,
+    val asyncPipelineCompilation: Boolean = false,
+    val showCompileShaders: Boolean = true,
     val importTextures: Boolean = false,
     val exportTextures: Boolean = false,
     val exportAsPng: Boolean = true,
@@ -41,6 +43,7 @@ data class VitaCoreConfig(
     val gamepadDeadzone: Float = 0.15f,
     val gamepadTriggerThreshold: Float = 0.12f,
     val gamepadButtonProfile: String = GAMEPAD_PROFILE_STANDARD,
+    val gamepadBindings: GamepadBindings = emptyMap(),
     val gamepadVibration: Boolean = true,
     val gamepadVibrationStrength: Int = 100,
     val deviceVibrationFallback: Boolean = true,
@@ -83,6 +86,9 @@ data class VitaCoreConfig(
     val screenshotFormat: Int = SCREENSHOT_FORMAT_JPEG,
 ) {
     companion object {
+        const val MSAA_OFF = 1
+        val MSAA_SAMPLE_OPTIONS = listOf(MSAA_OFF, 2, 4)
+
         const val CAMERA_SOURCE_SOLID: Int = 0
         const val CAMERA_SOURCE_IMAGE: Int = 1
         const val CAMERA_SOURCE_REAL: Int = 2
@@ -323,7 +329,9 @@ class VitaCoreConfigRepository(private val context: Context) {
             showLiveAreaScreen = false,
             customDriverName = values["custom-driver-name"].sanitizeNullableString() ?: defaults.customDriverName,
             resolutionMultiplier = values["resolution-multiplier"]?.toFloatOrNull() ?: defaults.resolutionMultiplier,
+            msaaSamples = values["msaa-samples"]?.toIntOrNull() ?: defaults.msaaSamples,
             highAccuracy = values["high-accuracy"]?.toBooleanStrictOrNull() ?: defaults.highAccuracy,
+            memoryMapping = GpuMemoryMapping.normalize(values["memory-mapping"] ?: defaults.memoryMapping),
             screenFilter = values["screen-filter"] ?: defaults.screenFilter,
             anisotropicFiltering = values["anisotropic-filtering"]?.toIntOrNull() ?: defaults.anisotropicFiltering,
             asyncPipelineCompilation = values["async-pipeline-compilation"]?.toBooleanStrictOrNull() ?: defaults.asyncPipelineCompilation,
@@ -348,6 +356,7 @@ class VitaCoreConfigRepository(private val context: Context) {
             gamepadDeadzone = values["gamepad-deadzone"]?.toFloatOrNull() ?: defaults.gamepadDeadzone,
             gamepadTriggerThreshold = values["gamepad-trigger-threshold"]?.toFloatOrNull() ?: defaults.gamepadTriggerThreshold,
             gamepadButtonProfile = normalizeGamepadProfile(values["gamepad-button-profile"] ?: defaults.gamepadButtonProfile),
+            gamepadBindings = GamepadBindingRules.decode(values["gamepad-bindings"]),
             gamepadVibration = values["gamepad-vibration"]?.toBooleanStrictOrNull() ?: defaults.gamepadVibration,
             gamepadVibrationStrength = values["gamepad-vibration-strength"]?.toIntOrNull() ?: defaults.gamepadVibrationStrength,
             deviceVibrationFallback = values["device-vibration-fallback"]?.toBooleanStrictOrNull() ?: defaults.deviceVibrationFallback,
@@ -395,7 +404,9 @@ class VitaCoreConfigRepository(private val context: Context) {
         values["show-live-area-screen"] = false.toString()
         values["custom-driver-name"] = config.customDriverName.sanitizeNullableString().orEmpty()
         values["resolution-multiplier"] = formatFloat(config.resolutionMultiplier)
+        values["msaa-samples"] = config.msaaSamples.toString()
         values["high-accuracy"] = config.highAccuracy.toString()
+        values["memory-mapping"] = GpuMemoryMapping.normalize(config.memoryMapping)
         values["screen-filter"] = config.screenFilter
         values["anisotropic-filtering"] = config.anisotropicFiltering.toString()
         values["async-pipeline-compilation"] = config.asyncPipelineCompilation.toString()
@@ -420,6 +431,7 @@ class VitaCoreConfigRepository(private val context: Context) {
         values["gamepad-deadzone"] = formatFloat(config.gamepadDeadzone)
         values["gamepad-trigger-threshold"] = formatFloat(config.gamepadTriggerThreshold)
         values["gamepad-button-profile"] = normalizeGamepadProfile(config.gamepadButtonProfile)
+        values["gamepad-bindings"] = GamepadBindingRules.encode(config.gamepadBindings)
         values["gamepad-vibration"] = config.gamepadVibration.toString()
         values["gamepad-vibration-strength"] = config.gamepadVibrationStrength.toString()
         values["device-vibration-fallback"] = config.deviceVibrationFallback.toString()
@@ -598,13 +610,14 @@ class VitaCoreConfigRepository(private val context: Context) {
         /** Every key the app reads and writes (VitaCoreConfig fields), core and EmuCoreV-only alike. */
         internal val MANAGED_KEYS: Set<String> = linkedSetOf(
             "validation-layer", "log-active-shaders", "log-compat-warn", "pstv-mode",
-            "show-live-area-screen", "custom-driver-name", "resolution-multiplier", "high-accuracy",
+            "show-live-area-screen", "custom-driver-name", "resolution-multiplier", "msaa-samples", "high-accuracy", "memory-mapping",
             "screen-filter", "anisotropic-filtering", "async-pipeline-compilation",
             "show-compile-shaders", "import-textures", "export-textures", "export-as-png",
             "enable-gamepad-overlay", "overlay-show-touch-switch", "overlay-scale",
             "overlay-opacity", "disable-motion", "touch-haptics", "touch-haptics-preset", "touch-haptics-strength",
             "gyro-mode", "gyro-sensitivity", "gyro-smoothing", "gyro-invert-x", "gyro-invert-y",
             "controller-analog-multiplier", "gamepad-deadzone", "gamepad-trigger-threshold", "gamepad-button-profile",
+            "gamepad-bindings",
             "gamepad-vibration", "gamepad-vibration-strength", "device-vibration-fallback", "gamepad-swap-sticks",
             "gamepad-invert-left-x", "gamepad-invert-left-y", "gamepad-invert-right-x", "gamepad-invert-right-y",
             "stretch_the_display_area", "frame-limit", "v-sync", "audio-volume",
@@ -687,9 +700,11 @@ private fun Float.clampedOr(min: Float, max: Float, fallback: Float): Float =
     if (isNaN()) fallback else coerceIn(min, max)
 
 internal fun VitaCoreConfig.clampedToUiRanges(): VitaCoreConfig = copy(
+    msaaSamples = msaaSamples.takeIf { it in VitaCoreConfig.MSAA_SAMPLE_OPTIONS } ?: VitaCoreConfig.MSAA_OFF,
     audioVolume = audioVolume.coerceIn(AUDIO_VOLUME_MIN, AUDIO_VOLUME_MAX),
     micGainPercent = micGainPercent.coerceIn(MIC_GAIN_MIN, MIC_GAIN_MAX),
     overlayScale = overlayScale.clampedOr(OVERLAY_SCALE_MIN, OVERLAY_SCALE_MAX, 0.9f),
     overlayOpacity = overlayOpacity.coerceIn(OVERLAY_OPACITY_MIN, OVERLAY_OPACITY_MAX),
+    screenFilter = LiveGraphicsSettings.normalizeScreenFilter(screenFilter),
     resolutionMultiplier = resolutionMultiplier.clampedOr(RESOLUTION_MULTIPLIER_MIN, RESOLUTION_MULTIPLIER_MAX, 1f)
 )

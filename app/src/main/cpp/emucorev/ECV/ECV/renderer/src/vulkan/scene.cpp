@@ -399,14 +399,7 @@ static uint32_t scan_max_index(const void *indices, SceGxmIndexFormat format, si
     ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_scans);
     ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_bytes, count * (format == SCE_GXM_INDEX_FORMAT_U16 ? 2 : 4));
 #endif
-    if (indices == nullptr || count == 0)
-        return 0;
-    if (format == SCE_GXM_INDEX_FORMAT_U16) {
-        const uint16_t *data = static_cast<const uint16_t *>(indices);
-        return *std::max_element(data, data + count);
-    }
-    const uint32_t *data = static_cast<const uint32_t *>(indices);
-    return *std::max_element(data, data + count);
+    return gxm::max_draw_index(indices, format, count);
 }
 
 // What bind_vertex_streams derives from the vertex program alone (its attributes and streams never change): computed on the first draw
@@ -1196,39 +1189,15 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             return;
         }
         LOG_WARN_ONCE("Index buffer at {} ({} indices) is not inside one mapping: uploaded", log_hex(indices.address()), count);
-#if ECV_LAB_PROF
-        const ecv::oracle::prof::Timer prof_timer(ecv::oracle::prof::C_max_index_ns);
-        ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_scans);
-        ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_bytes, count * index_size);
-#endif
         // the mapped path derives the vertex stream extents from the highest index
-        if (format == SCE_GXM_INDEX_FORMAT_U16) {
-            const uint16_t *data = indices.cast<uint16_t>().get(mem);
-            max_index = count ? *std::max_element(&data[0], &data[count]) : 0;
-        } else {
-            const uint32_t *data = indices.cast<uint32_t>().get(mem);
-            max_index = count ? *std::max_element(&data[0], &data[count]) : 0;
-        }
+        max_index = scan_max_index(indices_ptr, format, count);
     }
     if (indices_mapped) {
         auto [buffer, offset] = context.state.get_matching_mapping(indices);
         if (context.state.mapping_method == MappingMethod::DoubleBuffer) {
             TrappedBuffer *trapped_buffer = context.state.buffer_trapping.access_buffer(indices.address(), count * index_size, mem);
-            if (trapped_buffer->extra == ~0) {
-#if ECV_LAB_PROF
-                const ecv::oracle::prof::Timer prof_timer(ecv::oracle::prof::C_max_index_ns);
-                ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_scans);
-                ecv::oracle::prof::count(ecv::oracle::prof::C_max_index_bytes, count * index_size);
-#endif
-                // store the max element in extra
-                if (format == SCE_GXM_INDEX_FORMAT_U16) {
-                    uint16_t *data = indices.cast<uint16_t>().get(mem);
-                    trapped_buffer->extra = *std::max_element(&data[0], &data[count]);
-                } else {
-                    uint32_t *data = indices.cast<uint32_t>().get(mem);
-                    trapped_buffer->extra = *std::max_element(&data[0], &data[count]);
-                }
-            }
+            if (trapped_buffer->extra == ~0)
+                trapped_buffer->extra = scan_max_index(indices_ptr, format, count);
             max_index = trapped_buffer->extra;
 #if ECV_ORACLE
             if (ecv::oracle::gpu::dbg(ecv::oracle::gpu::DBG_UB_CHECK) && trapped_buffer->mapped_location && trapped_buffer->size)
@@ -1360,7 +1329,12 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 #else
     constexpr bool prof_reverse_fetch = false;
 #endif
-    const bool serialize_prims = (context.state.features.serialize_fbfetch_primitives || prof_reverse_fetch) && context.state.features.direct_fragcolor
+    // A draw that cannot modify either color attachment can still read the previous draw, but its
+    // own primitives cannot change each other's input. Keep the dependency before the draw.
+    const auto &fragment_blending = static_cast<const VKFragmentProgram &>(*frag_program->renderer_data).blending;
+    const bool writes_color = !draws_mask_update && !(fragment_program_gxp.program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED)
+        && (fragment_blending.colorWriteMask || context.current_color_raw_image || context.ms_scene.raw_ms);
+    const bool serialize_prims = ((context.state.features.serialize_fbfetch_primitives && writes_color) || prof_reverse_fetch) && context.state.features.direct_fragcolor
         && fragment_program_gxp.is_frag_color_used() && context.in_renderpass
         && !(context.shell_fetch_snapshot && !context.ms_scene.active); // a snapshot input holds the pre-draw pixels whatever the order
     bool prims_issued = false; // a serialised draw orders every sub-draw after the first one (also across facings, brush and clip repeats)

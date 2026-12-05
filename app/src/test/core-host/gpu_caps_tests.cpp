@@ -31,6 +31,51 @@ GpuCaps render_pass_caps() {
 }
 } // namespace
 
+TEST(GpuCaps, DriverProbeCacheKeyKeepsMultilinePropertiesOnOneLine) {
+    EXPECT_EQ(driver_probe_cache_key("Adreno\nBuild\r\nVersion"), R"(Adreno\nBuild\r\nVersion)");
+    EXPECT_NE(driver_probe_cache_key("Adreno\nBuild"), driver_probe_cache_key(R"(Adreno\nBuild)"));
+    EXPECT_EQ(driver_probe_cache_key("Mali/G57"), "Mali/G57");
+}
+
+TEST(GpuCaps, FramebufferFetchPassSplitTargetsStockAdreno8xx) {
+    constexpr GpuIdentity stock{ vendor_id_qualcomm, 8, 0 };
+    constexpr GpuIdentity turnip{ vendor_id_qualcomm, 18, 0 };
+    constexpr GpuIdentity mali{ 0x13b5, 9, 0 };
+    for (const auto name : { "Adreno (TM) 840", "Adreno 830", "Adreno (TM) 825", "Adreno 810", "Adreno 850" })
+        EXPECT_TRUE(needs_adreno_fbfetch_pass_split(stock, name)) << name;
+    for (const auto name : { "Adreno (TM) 750", "Adreno 650", "Adreno (TM) 530", "Adreno 8400", "Adreno (TM)" })
+        EXPECT_FALSE(needs_adreno_fbfetch_pass_split(stock, name)) << name;
+    EXPECT_FALSE(needs_adreno_fbfetch_pass_split(turnip, "Adreno (TM) 840"));
+    EXPECT_FALSE(needs_adreno_fbfetch_pass_split(mali, "Mali-G57"));
+}
+
+TEST(GpuCaps, SubmitTrackingUsesFencesOnStockBifrostAndMaliG57) {
+    constexpr GpuIdentity arm{ 0x13b5, 9, 0 };
+    constexpr GpuIdentity panvk{ 0x13b5, 20, 0 };
+    for (const auto name : { "Mali-G31", "Mali-G51", "Mali-G52", "Mali-G57", "Mali-G57 MC4", "Mali-G71", "Mali-G72", "Mali-G76" })
+        EXPECT_TRUE(needs_mali_fence_tracking(arm, name)) << name;
+    for (const auto name : { "Mali-G78", "Mali-G310", "Mali-G510", "Mali-G710" })
+        EXPECT_FALSE(needs_mali_fence_tracking(arm, name)) << name;
+    EXPECT_FALSE(needs_mali_fence_tracking(panvk, "Mali-G57"));
+
+    GpuCaps caps = tiler_caps();
+    ASSERT_EQ(choose_strategy(caps).submit, SubmitTracking::TimelineSemaphore);
+    caps.require_fence_tracking = needs_mali_fence_tracking(arm, "Mali-G57");
+    EXPECT_EQ(choose_strategy(caps).submit, SubmitTracking::Fences);
+}
+
+TEST(GpuCaps, ConfiguredMemoryMappingUsesPageTableOnlyWhenSafe) {
+    constexpr int all_modes = 0b11111;
+    const auto requested = configured_mapping_method("page-table");
+    EXPECT_EQ(requested, mapping_method_page_table);
+    EXPECT_EQ(configured_mapping_method("invalid"), mapping_method_page_table);
+    EXPECT_EQ(configured_mapping_method("auto"), mapping_method_auto);
+    EXPECT_EQ(choose_mapping_method(usable_mapping_methods(all_modes, false, true), requested), mapping_method_page_table);
+    EXPECT_EQ(choose_mapping_method(usable_mapping_methods(all_modes, true, true), requested), mapping_method_double_buffer);
+    EXPECT_EQ(choose_mapping_method(usable_mapping_methods(all_modes, false, false), requested), mapping_method_double_buffer);
+    EXPECT_EQ(choose_mapping_method(usable_mapping_methods(1, false, true), requested), mapping_method_disabled);
+}
+
 TEST(GpuStrategy, EveryTierIsChosenByDefaultWhenTheDriverHasIt) {
     const Strategy s = choose_strategy(tiler_caps());
     EXPECT_EQ(s.barriers, BarrierStyle::Sync2);

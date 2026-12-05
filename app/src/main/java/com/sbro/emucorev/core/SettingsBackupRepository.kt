@@ -245,7 +245,9 @@ class SettingsBackupRepository(
         .put("showLiveAreaScreen", showLiveAreaScreen)
         .put("customDriverName", customDriverName)
         .put("resolutionMultiplier", resolutionMultiplier.toDouble())
+        .put("msaaSamples", msaaSamples)
         .put("highAccuracy", highAccuracy)
+        .put("memoryMapping", memoryMapping)
         .put("screenFilter", screenFilter)
         .put("anisotropicFiltering", anisotropicFiltering)
         .put("asyncPipelineCompilation", asyncPipelineCompilation)
@@ -270,6 +272,7 @@ class SettingsBackupRepository(
         .put("gamepadDeadzone", gamepadDeadzone.toDouble())
         .put("gamepadTriggerThreshold", gamepadTriggerThreshold.toDouble())
         .put("gamepadButtonProfile", gamepadButtonProfile)
+        .put("gamepadBindings", GamepadBindingRules.encode(gamepadBindings))
         .put("gamepadVibration", gamepadVibration)
         .put("gamepadVibrationStrength", gamepadVibrationStrength)
         .put("deviceVibrationFallback", deviceVibrationFallback)
@@ -314,7 +317,9 @@ class SettingsBackupRepository(
         showLiveAreaScreen = optBoolean("showLiveAreaScreen", defaults.showLiveAreaScreen),
         customDriverName = optString("customDriverName", defaults.customDriverName),
         resolutionMultiplier = optFloat("resolutionMultiplier", defaults.resolutionMultiplier),
+        msaaSamples = optInt("msaaSamples", defaults.msaaSamples),
         highAccuracy = optBoolean("highAccuracy", defaults.highAccuracy),
+        memoryMapping = GpuMemoryMapping.normalize(optString("memoryMapping", defaults.memoryMapping)),
         screenFilter = optString("screenFilter", defaults.screenFilter),
         anisotropicFiltering = optInt("anisotropicFiltering", defaults.anisotropicFiltering),
         asyncPipelineCompilation = optBoolean("asyncPipelineCompilation", defaults.asyncPipelineCompilation),
@@ -344,6 +349,7 @@ class SettingsBackupRepository(
         gamepadDeadzone = optFloat("gamepadDeadzone", defaults.gamepadDeadzone),
         gamepadTriggerThreshold = optFloat("gamepadTriggerThreshold", defaults.gamepadTriggerThreshold),
         gamepadButtonProfile = optString("gamepadButtonProfile", defaults.gamepadButtonProfile),
+        gamepadBindings = GamepadBindingRules.decode(optString("gamepadBindings")),
         gamepadVibration = optBoolean("gamepadVibration", defaults.gamepadVibration),
         gamepadVibrationStrength = optInt("gamepadVibrationStrength", defaults.gamepadVibrationStrength),
         deviceVibrationFallback = optBoolean("deviceVibrationFallback", defaults.deviceVibrationFallback),

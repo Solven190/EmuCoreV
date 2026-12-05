@@ -13,7 +13,7 @@
     <string name="home_open_catalog">Procházet katalog</string>
     <string name="home_choose_packages">Vybrat složku balíčků</string>
     <string name="home_empty_library_title">Zatím nejsou nainstalované žádné hry</string>
-    <string name="home_empty_library_body">Nainstalujte firmware, nainstalujte balíček aktualizace firmwaru a přidejte své hry na obrazovce Hry. Zobrazí se zde automaticky.</string>
+    <string name="home_empty_library_body">Nainstalujte základní firmware a balíček systémových písem. Poté přidejte své hry na obrazovce Hry. Zobrazí se zde automaticky.</string>
     <string name="home_recent_titles_title">Naposledy hrané</string>
     <string name="home_disclaimer_title">O aplikaci EmuCoreV</string>
     <string name="home_disclaimer_body">EmuCoreV je emulátor PS Vita pro Android s jádrem ECV.</string>
@@ -24,11 +24,11 @@
     <string name="onboarding_page_3_title">Vestavěný katalog</string>
     <string name="onboarding_page_3_body">Procházejte obaly, snímky obrazovky, videa a podrobnosti o hrách na jednom místě.</string>
     <string name="onboarding_page_4_title">Téměř připraveno</string>
-    <string name="onboarding_page_4_body">Před spuštěním her nainstalujte základní firmware a balíček aktualizace firmwaru.</string>
+    <string name="onboarding_page_4_body">Před spuštěním her nainstalujte základní firmware a balíček systémových písem.</string>
     <string name="onboarding_firmware_title">Základní firmware</string>
     <string name="onboarding_firmware_desc">Před spuštěním jakékoli hry nainstalujte hlavní balíček firmwaru PS Vita.</string>
-    <string name="onboarding_firmware_update_title">Balíček aktualizace firmwaru</string>
-    <string name="onboarding_firmware_update_desc">Nainstalujte druhý balíček firmwaru, aby měl emulátor všechny potřebné systémové soubory.</string>
+    <string name="onboarding_firmware_update_title">Balíček systémových písem</string>
+    <string name="onboarding_firmware_update_desc">Nainstalujte systémová písma PS Vita, aby se v systémovém rozhraní mohl zobrazovat text.</string>
     <string name="onboarding_packages_title">Složka balíčků</string>
     <string name="onboarding_packages_desc">Vyberte složku, ve které jsou uloženy soubory balíčků pro Vita.</string>
     <string name="onboarding_storage_title">Úložiště emulátoru</string>
@@ -37,7 +37,7 @@
     <string name="onboarding_choose_folder">Vybrat složku</string>
     <string name="onboarding_status_pick_folder">Pro dokončení nastavení vyberte složku balíčků.</string>
     <string name="onboarding_status_install_firmware">Nainstalujte základní balíček firmwaru.</string>
-    <string name="onboarding_status_install_firmware_update">Nainstalujte balíček aktualizace firmwaru.</string>
+    <string name="onboarding_status_install_firmware_update">Nainstalujte balíček systémových písem.</string>
     <string name="onboarding_status_ready">Nastavení dokončeno.</string>
     <string name="onboarding_firmware_download">Stáhnout</string>
     <string name="onboarding_firmware_cancel_download">Zrušit</string>
@@ -355,8 +355,8 @@
     <string name="settings_core_overlay_opacity_label">Průhlednost overlaye</string>
     <string name="settings_core_overlay_opacity_value">%1$d%%</string>
     <string name="settings_core_screen_filter_label">Filtr obrazovky</string>
-    <string name="settings_filter_bilinear">Bilineární</string>
-    <string name="settings_filter_nearest">Nejbližší</string>
+    <string name="settings_gpu_memory_mapping">Mapování paměti GPU</string>
+    <string name="settings_help_gpu_memory_mapping">Vyberte způsob, jakým GPU přistupuje k emulované paměti. Pokud režim není dostupný, vykreslovač použije kompatibilní náhradu. Změny se projeví po restartování hry.</string>
     <string name="settings_core_anisotropic_label">Anizotropní filtrování</string>
     <string name="settings_core_anisotropic_value">%1$dx</string>
     <string name="settings_core_async_pipeline">Asynchronní kompilace pipeline</string>
@@ -677,7 +677,7 @@
     <string name="core_install_pkg_missing_zrif">Zadejte klíč zRIF nebo před výběrem souboru PKG nainstalujte odpovídající RIF/work.bin.</string>
     <string name="core_install_pkg_unsupported">Vyberte podporovaný soubor PKG.</string>
     <string name="game_launch_requires_firmware">Před spuštěním hry nainstalujte základní firmware.</string>
-    <string name="game_launch_requires_firmware_update">Před spuštěním hry nainstalujte balíček aktualizace firmwaru.</string>
+    <string name="game_launch_requires_firmware_update">Před spuštěním hry nainstalujte balíček systémových písem.</string>
     <string name="install_dialog_title_generic">Instalace</string>
     <string name="install_dialog_title_firmware">Instalace firmwaru</string>
     <string name="install_dialog_title_license">Instalace licence</string>
@@ -733,7 +733,7 @@
     <string name="setup_runtime_bridge">Stav jádra</string>
     <string name="setup_runtime_bridge_ready">Emulátor je připraven.</string>
     <string name="setup_firmware_title">Nainstalovat firmware</string>
-    <string name="setup_firmware_body">Použijte, pokud jste změnili úložiště emulátoru, přeskočili úvodní nastavení nebo potřebujete přeinstalovat základní balíček firmwaru či balíček aktualizace.</string>
+    <string name="setup_firmware_body">Tuto možnost použijte, pokud jste změnili úložiště emulátoru, přeskočili úvodní nastavení nebo potřebujete přeinstalovat základní firmware či balíček systémových písem.</string>
     <string name="setup_firmware_button">Vybrat firmware PUP</string>
     <string name="setup_content_title">Instalovat VPK nebo ZIP</string>
     <string name="setup_content_body">Použijte pro archivy her, které už obsahují všechna potřebná data pro instalaci. Pokud platný VPK nebo ZIP selže kvůli zabalení archivu, zkuste možnost opravy.</string>
@@ -2164,4 +2164,37 @@
     <string name="native_ui_set_signup">Registrace</string>
     <string name="native_ui_set_edition_suffix" translatable="false">EmuCoreV Edition</string>
     <string name="native_ui_clear_all">Vymazat vše</string>
+
+    <string name="settings_external_display_connected">Připojeno: %1$s</string>
+    <string name="settings_dual_screen_tab">Druhý displej</string>
+    <string name="settings_companion_display_mode">Doprovodný displej</string>
+    <string name="settings_companion_display_mode_desc">Vyberte, co se zobrazí na druhém displeji u konzolí s jednou obrazovkou.</string>
+    <string name="settings_companion_mode_dashboard">Ovládací panel</string>
+    <string name="settings_companion_mode_info">Informace a statistiky</string>
+    <string name="settings_companion_mode_off">Vypnuto</string>
+    <string name="settings_companion_show_performance">Zobrazit statistiky výkonu</string>
+    <string name="settings_companion_mode_dashboard_note">Na druhém displeji zobrazí pozice uložení, rychlé akce a volitelné statistiky.</string>
+    <string name="settings_companion_mode_info_note">Zobrazí obal hry a živé statistiky bez tlačítek — ideální pro externí monitory nebo TV.</string>
+    <string name="settings_companion_mode_off_note">Při hraní na konzolích s jednou obrazovkou nechá druhý displej neaktivní.</string>
+    <string name="companion_slot_label">Pozice %1$d</string>
+    <string name="companion_status_running">Běží</string>
+    <string name="companion_status_paused">Pozastaveno</string>
+    <string name="companion_sound_on">Zvuk zap.</string>
+    <string name="companion_sound_muted">Ztlumeno</string>
+    <string name="companion_speed_normal">Rychlost 1×</string>
+    <string name="companion_speed_fast">Bez limitu</string>
+    <string name="settings_dual_screen_gameplay">Zobrazit hru na druhém displeji</string>
+    <string name="settings_gamepad_mapping_title">Mapování tlačítek gamepadu</string>
+    <string name="settings_gamepad_mapping_connected">Připojený ovladač: %1$s</string>
+    <string name="settings_gamepad_mapping_disconnected">Připojte fyzický gamepad pro testování a opětovné namapování tlačítek.</string>
+    <string name="settings_gamepad_mapping_reset_title">Resetovat mapování gamepadu</string>
+    <string name="settings_gamepad_mapping_reset_desc">Obnoví (Zresetuje) základní originální výchozí rozvržení fyzických (gamepadových) kláves/tlačítek.</string>
+    <string name="settings_gamepad_mapping_configure">Nastavit mapování</string>
+    <string name="settings_gamepad_mapping_game_desc">Změny zde se ukládají pouze pro tuto hru. Tlačítka bez přepsání používají globální rozložení.</string>
+    <string name="settings_gamepad_mapping_use_global">Použít globální mapování</string>
+    <string name="settings_gamepad_mapping_listening_title">Čeká se na stisknutí tlačítka</string>
+    <string name="settings_gamepad_mapping_listening_desc">Stiskněte tlačítko na připojeném ovladači pro jeho namapování k %1$s.</string>
+    <string name="settings_core_msaa">Vyhlazování hran (MSAA)</string>
+    <string name="settings_help_msaa">Vícevzorkové vyhlazování zjemňuje hrany. Více vzorků zvyšuje zátěž grafického procesoru. Změny se projeví při příštím spuštění hry.</string>
+    <string name="settings_gamepad_mapping_port">Ovladač %1$d</string>
 </resources>
