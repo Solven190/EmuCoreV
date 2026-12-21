@@ -88,6 +88,16 @@ jobs:
           test -d "$ANDROID_HOME/platforms/android-37.2"
           test -d "$ANDROID_HOME/platforms/android-37.1"
 
+      # librashader is cargo-built for aarch64-linux-android during the native
+      # build; the runner's Rust does not ship that target by default.
+      - name: Install Rust Android target
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android
+          rustc --version
+          cargo --version
+          rustup target list --installed | grep -x aarch64-linux-android
+
       # The native CMake build requires ANDROID_NDK_HOME and VCPKG_ROOT to be
       # set and expects the vcpkg checkout under third_party/vcpkg.
       - name: Prepare vcpkg checkout
