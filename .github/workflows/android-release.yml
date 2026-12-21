@@ -38,6 +38,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # external/substitute is the one submodule not vendored as files and
+      # there is no root .gitmodules, so fetch its pinned commit directly.
+      - name: Fetch substitute submodule
+        run: |
+          set -euo pipefail
+          SUBSTITUTE=app/src/main/cpp/emucorev/ECV/external/substitute
+          rm -rf "$SUBSTITUTE"
+          git clone https://github.com/Vita3K/substitute.git "$SUBSTITUTE"
+          git -C "$SUBSTITUTE" checkout --detach 319da6b563d8da689f3b9df2fbb839edd41a1943
+          test -f "$SUBSTITUTE/CMakeLists.txt"
+
       - name: Set up Java ${{ env.JAVA_VERSION }}
         uses: actions/setup-java@v6
         with:
