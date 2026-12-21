@@ -1,0 +1,330 @@
+name: Android Release APK
+
+# Builds the signed release APK (arm64-v8a) and uploads it as a workflow
+# artifact. Pushing a v* tag also publishes the APK on a GitHub Release.
+#
+# Optional repository secrets for a stable, publishable build:
+#   EMUCOREV_KEYSTORE_BASE64    base64 of the release keystore file
+#   EMUCOREV_KEYSTORE_PASSWORD  keystore password
+#   EMUCOREV_KEY_ALIAS          signing key alias
+#   EMUCOREV_KEY_PASSWORD       signing key password
+#   GOOGLE_SERVICES_JSON_BASE64 base64 of the real app/google-services.json
+# Without the signing secrets the APK is signed with a temporary CI key:
+# it installs cleanly, but it cannot update an install signed with another
+# key. Without the google-services secret a placeholder file is generated so
+# the build succeeds; Firebase features then stay inactive.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: write
+
+env:
+  JAVA_VERSION: '21'
+  # app compileSdk is 37.2 and the native-ui shell module uses 37.1, so both
+  # platforms are installed. NDK and CMake versions match ndkVersion and
+  # externalNativeBuild.cmake.version in the Gradle build files.
+  ANDROID_PLATFORMS: 'platforms;android-37.1 platforms;android-37.2'
+  ANDROID_BUILD_TOOLS: '37.0.0'
+  NDK_VERSION: '29.0.14206865'
+  CMAKE_VERSION: '3.22.1'
+  OPENSSL_VERSION: '3.5.4'
+
+jobs:
+  build-release-apk:
+    name: Build release APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Java ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK, NDK and CMake
+        uses: android-actions/setup-android@v4
+        with:
+          packages: >-
+            platform-tools
+            ${{ env.ANDROID_PLATFORMS }}
+            build-tools;${{ env.ANDROID_BUILD_TOOLS }}
+            ndk;${{ env.NDK_VERSION }}
+            cmake;${{ env.CMAKE_VERSION }}
+          accept-android-sdk-licenses: 'true'
+          log-accepted-android-sdk-licenses: 'false'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Export native build environment
+        run: |
+          set -euo pipefail
+          ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          {
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            echo "ANDROID_SDK_ROOT=$ANDROID_HOME"
+            echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION"
+            echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION"
+            echo "VCPKG_ROOT=$GITHUB_WORKSPACE/third_party/vcpkg"
+            echo "PYTHON3=$(command -v python3)"
+            echo "CCACHE_DIR=$HOME/.cache/ccache"
+          } >> "$GITHUB_ENV"
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+          test -d "$ANDROID_HOME/platforms/android-37.2"
+          test -d "$ANDROID_HOME/platforms/android-37.1"
+
+      # OpenSSL is built once for arm64 and cached; vcpkg is only checked out
+      # (the Gradle build passes VCPKG_MANIFEST_INSTALL=OFF and the Android
+      # dependencies are vendored), so it is cached as a plain checkout.
+      - name: Cache OpenSSL, vcpkg and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/openssl-test/out
+            third_party/vcpkg
+            ~/.cache/ccache
+          key: emucorev-release-openssl-${{ env.OPENSSL_VERSION }}-ndk-${{ env.NDK_VERSION }}-${{ github.sha }}
+          restore-keys: |
+            emucorev-release-openssl-${{ env.OPENSSL_VERSION }}-ndk-${{ env.NDK_VERSION }}-
+
+      - name: Install ccache
+        run: |
+          set -euo pipefail
+          if ! command -v ccache >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ccache
+          fi
+          ccache --version | head -n 1
+
+      # The native CMake build requires ANDROID_NDK_HOME and VCPKG_ROOT to be
+      # set and expects the vcpkg checkout under third_party/vcpkg.
+      - name: Prepare vcpkg checkout
+        run: |
+          set -euo pipefail
+          if [ ! -f third_party/vcpkg/scripts/buildsystems/vcpkg.cmake ]; then
+            rm -rf third_party/vcpkg
+            git clone --depth 1 https://github.com/microsoft/vcpkg.git third_party/vcpkg
+          fi
+          test -f third_party/vcpkg/scripts/buildsystems/vcpkg.cmake
+
+      # app/build.gradle.kts points OPENSSL_ROOT_DIR at tools/openssl-test/out
+      # with static libraries, and that directory is not in the repository, so
+      # OpenSSL is built here for arm64-v8a at the app's minSdk level.
+      - name: Build OpenSSL for Android arm64
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/tools/openssl-test/out"
+          if [ -f "$OUT/lib/libssl.a" ] && [ -f "$OUT/lib/libcrypto.a" ] && [ -f "$OUT/include/openssl/ssl.h" ]; then
+            echo "Using cached OpenSSL $OPENSSL_VERSION in $OUT"
+            exit 0
+          fi
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          export PATH="$TOOLCHAIN/bin:$PATH"
+          WORK="$RUNNER_TEMP/openssl-build"
+          rm -rf "$WORK" "$OUT"
+          mkdir -p "$WORK" "$OUT"
+          curl -fsSL "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" \
+            -o "$WORK/openssl.tar.gz"
+          tar -xzf "$WORK/openssl.tar.gz" -C "$WORK" --strip-components=1
+          cd "$WORK"
+          ./Configure android-arm64 \
+            -D__ANDROID_API__=29 \
+            no-shared no-tests \
+            --prefix="$OUT" \
+            --openssldir="$OUT/ssl"
+          make -j"$(nproc)" build_libs
+          make install_sw
+          test -f "$OUT/include/openssl/ssl.h"
+          test -f "$OUT/lib/libssl.a"
+          test -f "$OUT/lib/libcrypto.a"
+          "$TOOLCHAIN/bin/llvm-readelf" -h "$OUT/lib/libcrypto.a" > "$RUNNER_TEMP/libcrypto-headers.txt"
+          grep -m 1 -i 'machine' "$RUNNER_TEMP/libcrypto-headers.txt"
+
+      # app/google-services.json is git-ignored. Use the real file from the
+      # secret when present, otherwise generate a placeholder for the app's
+      # package id so the google-services plugin can run.
+      - name: Prepare google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+            echo "Using google-services.json from the GOOGLE_SERVICES_JSON_BASE64 secret."
+          else
+            python3 - <<'PY'
+          import json
+          placeholder = {
+              "project_info": {
+                  "project_number": "123456789012",
+                  "project_id": "emucorev-ci-placeholder",
+                  "storage_bucket": "emucorev-ci-placeholder.appspot.com",
+              },
+              "client": [{
+                  "client_info": {
+                      "mobilesdk_app_id": "1:123456789012:android:0123456789abcdef01234567",
+                      "android_client_info": {"package_name": "com.sbro.emucorev"},
+                  },
+                  "oauth_client": [],
+                  "api_key": [{"current_key": "ci-placeholder-api-key"}],
+                  "services": {"appinvite_service": {"other_platform_oauth_client": []}},
+              }],
+              "configuration_version": "1",
+          }
+          with open("app/google-services.json", "w", encoding="utf-8") as f:
+              json.dump(placeholder, f, indent=2)
+          PY
+            echo "::warning::GOOGLE_SERVICES_JSON_BASE64 secret is not set; a placeholder google-services.json was generated and Firebase features will stay inactive in this APK."
+            echo "google-services.json: placeholder (Firebase inactive). Add the GOOGLE_SERVICES_JSON_BASE64 secret for the real file." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          python3 -c "import json; d=json.load(open('app/google-services.json')); assert d['client'][0]['client_info']['android_client_info']['package_name'] == 'com.sbro.emucorev', 'package_name mismatch'"
+
+      # assembleRelease refuses to run without release signing configured in
+      # local.properties (emucorev.release.*), so the signing setup is written
+      # here: the real keystore from secrets when all four are present, else a
+      # temporary CI keystore so the APK is still signed and installable.
+      - name: Configure release signing
+        env:
+          EMUCOREV_KEYSTORE_BASE64: ${{ secrets.EMUCOREV_KEYSTORE_BASE64 }}
+          EMUCOREV_KEYSTORE_PASSWORD: ${{ secrets.EMUCOREV_KEYSTORE_PASSWORD }}
+          EMUCOREV_KEY_ALIAS: ${{ secrets.EMUCOREV_KEY_ALIAS }}
+          EMUCOREV_KEY_PASSWORD: ${{ secrets.EMUCOREV_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          PRESENT=0
+          for NAME in EMUCOREV_KEYSTORE_BASE64 EMUCOREV_KEYSTORE_PASSWORD EMUCOREV_KEY_ALIAS EMUCOREV_KEY_PASSWORD; do
+            if [ -n "${!NAME:-}" ]; then PRESENT=$((PRESENT + 1)); fi
+          done
+          if [ "$PRESENT" -ne 0 ] && [ "$PRESENT" -ne 4 ]; then
+            echo "::error::Release signing secrets are incomplete ($PRESENT of 4 set). Set EMUCOREV_KEYSTORE_BASE64, EMUCOREV_KEYSTORE_PASSWORD, EMUCOREV_KEY_ALIAS and EMUCOREV_KEY_PASSWORD, or none of them."
+            exit 1
+          fi
+          KEYSTORE="$RUNNER_TEMP/emucorev-release.keystore"
+          if [ "$PRESENT" -eq 4 ]; then
+            printf '%s' "$EMUCOREV_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+            STORE_PASSWORD="$EMUCOREV_KEYSTORE_PASSWORD"
+            KEY_ALIAS="$EMUCOREV_KEY_ALIAS"
+            KEY_PASSWORD="$EMUCOREV_KEY_PASSWORD"
+            echo "Signing: release keystore from repository secrets." >> "$GITHUB_STEP_SUMMARY"
+          else
+            STORE_PASSWORD="$(openssl rand -hex 16)"
+            KEY_PASSWORD="$STORE_PASSWORD"
+            KEY_ALIAS="emucorev-ci"
+            keytool -genkeypair \
+              -keystore "$KEYSTORE" \
+              -storetype PKCS12 \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$STORE_PASSWORD" \
+              -keypass "$KEY_PASSWORD" \
+              -dname "CN=EmuCoreV CI, O=EmuCoreV, C=US"
+            echo "::warning::No release signing secrets are set; this APK is signed with a temporary CI key. It installs cleanly but cannot update an install signed with another key."
+            echo "Signing: temporary CI key (no signing secrets set). It installs cleanly but cannot update an install signed with another key." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          export KEYSTORE STORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+          python3 - <<'PY'
+          import os
+
+          def prop(value):
+              return (value.replace("\\", "\\\\")
+                           .replace("\n", "\\n")
+                           .replace(":", "\\:")
+                           .replace("=", "\\=")
+                           .replace("#", "\\#")
+                           .replace("!", "\\!"))
+
+          lines = [
+              "sdk.dir=" + prop(os.environ["ANDROID_HOME"]),
+              "python3.path=" + prop(os.environ["PYTHON3"]),
+              "emucorev.release.storeFile=" + prop(os.environ["KEYSTORE"]),
+              "emucorev.release.storePassword=" + prop(os.environ["STORE_PASSWORD"]),
+              "emucorev.release.keyAlias=" + prop(os.environ["KEY_ALIAS"]),
+              "emucorev.release.keyPassword=" + prop(os.environ["KEY_PASSWORD"]),
+          ]
+          with open("local.properties", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Build release APK
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace --warning-mode summary
+          ccache --show-stats || true
+
+      - name: Verify and name the APK
+        id: apk
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::Signed release APK not found at $APK"
+            ls -la app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK"
+          BADGING="$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | head -n 5 || true
+          grep -q "package: name='com.sbro.emucorev'" <<< "$BADGING"
+          grep -q "native-code: 'arm64-v8a'" <<< "$BADGING"
+          VERSION_NAME="$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -n 1)"
+          SHORT_SHA="$(printf '%s' "$GITHUB_SHA" | cut -c 1-7)"
+          NAME="EmuCoreV-$VERSION_NAME-$SHORT_SHA-release.apk"
+          cp "$APK" "$NAME"
+          SHA256="$(sha256sum "$NAME" | cut -d ' ' -f 1)"
+          SIZE="$(du -h "$NAME" | cut -f 1)"
+          {
+            echo "name=$NAME"
+            echo "sha256=$SHA256"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release APK"
+            echo ""
+            echo "| File | Size | SHA-256 |"
+            echo "| --- | --- | --- |"
+            echo "| $NAME | $SIZE | $SHA256 |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: EmuCoreV-release-apk
+          path: ${{ steps.apk.outputs.name }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload R8 mapping
+        uses: actions/upload-artifact@v7
+        with:
+          name: EmuCoreV-release-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Publish GitHub Release for tag
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK="${{ steps.apk.outputs.name }}"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$APK" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$APK" \
+              --title "EmuCoreV $GITHUB_REF_NAME" \
+              --generate-notes
+          fi
