@@ -43,6 +43,17 @@ void guest_sched_reset_process();
 void guest_sched_release_for_block();
 void guest_sched_forget_cpu(CPUState *cpu);
 CPUState *guest_sched_token_cpu();
+
+// Scope of host work in an HLE call that may block for long (file I/O): meanwhile a ready guest thread may
+// take over the caller's core, as on the Vita, where the caller waits in the kernel. No guest code and no
+// guest wait inside the scope. Does nothing on a thread that holds no core.
+struct GuestHostWork {
+    GuestHostWork();
+    ~GuestHostWork();
+    GuestHostWork(const GuestHostWork &) = delete;
+    GuestHostWork &operator=(const GuestHostWork &) = delete;
+};
+
 struct ThreadParams;
 struct KernelState;
 struct SyncPrimitive;
@@ -237,6 +248,8 @@ private:
 
     void push_arguments(const std::vector<uint32_t> &args);
     void dispatch_abort(CPUState &cpu);
+    // The import the guest is calling, run inside the JIT's system call; false: run_loop has to do it.
+    bool run_leaf_import();
 
     KernelState &kernel;
 
@@ -275,6 +288,9 @@ private:
 
     std::vector<std::shared_ptr<WaitContinuation>> wait_continuations;
     std::shared_ptr<WaitContinuation> restoring_wait;
+    // restoring_wait is (or may still be) set: the next wait call has to go through its continuation record. Without it
+    // a call that does not have to wait finishes without one.
+    std::atomic<bool> restoring_wait_pending = false;
     std::shared_ptr<WaitContinuation> creation_wait;
     bool restored_continuations_pending = false;
     uint64_t next_continuation_sequence = 1;
@@ -313,6 +329,8 @@ private:
     WaitQueue<EndWaitEntry> end_waiters;
 
 public:
+    // A wait call of a restored state may still have to continue in its continuation record (see restoring_wait)
+    bool may_continue_restored_wait() const { return restoring_wait_pending.load(std::memory_order_acquire); }
     MemState &get_mem() { return mem; }
 };
 

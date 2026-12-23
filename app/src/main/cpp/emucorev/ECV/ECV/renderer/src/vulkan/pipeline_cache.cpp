@@ -28,7 +28,9 @@
 #include <renderer/vulkan/pipeline_cache_file.h>
 #include <renderer/vulkan/render_pass_sync.h>
 
+#include <renderer/compile_stats.h>
 #include <renderer/functions.h>
+#include <renderer/priority_lend.h>
 #include <renderer/program_source.h>
 #include <renderer/vulkan/gxm_to_vulkan.h>
 #include <renderer/vulkan/state.h>
@@ -37,11 +39,14 @@
 
 #include <gxm/functions.h>
 #include <gxm/types.h>
+#include <renderer/shader_cache_file.h>
 #include <renderer/shaders.h>
 #include <renderer/shader_variant.h>
 #include <shader/fetch_lift.h>
 #include <shader/vertex_pull.h>
 #include <shader/spirv_recompiler.h>
+
+#include <pipeline_recipe_generated.h>
 
 #include <util/fs.h>
 #include <util/hash.h>
@@ -49,8 +54,10 @@
 #include <util/log.h>
 #include <util/prepared_work.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <type_traits>
@@ -71,6 +78,10 @@
 namespace {
 // Pipeline prewarm threads: nice 10 (background work), capped, so they never compete with the render and guest threads.
 constexpr int prewarm_worker_nice = 10;
+// ... except while no frame is shown: a loading screen is the time to get ahead of the first draws
+constexpr int prewarm_loading_nice = 0;
+constexpr int64_t prewarm_loading_after_ms = 250;
+constexpr int async_compile_nice = 5;
 
 uint64_t prewarm_thread_id() {
 #if defined(__ANDROID__) || defined(__linux__)
@@ -88,17 +99,63 @@ void prewarm_set_nice([[maybe_unused]] uint64_t thread_id, [[maybe_unused]] int 
 #endif
 }
 
+bool prewarm_get_nice([[maybe_unused]] uint64_t thread_id, [[maybe_unused]] int &nice) {
+#if defined(__ANDROID__) || defined(__linux__)
+    errno = 0;
+    nice = getpriority(PRIO_PROCESS, static_cast<id_t>(thread_id));
+    return errno == 0;
+#else
+    return false;
+#endif
+}
+
+renderer::PriorityLender &priority_lender() {
+    // never destroyed: worker threads may still use it while the process exits
+    static auto *lender = new renderer::PriorityLender(prewarm_get_nice, prewarm_set_nice);
+    return *lender;
+}
+
 // A draw that cannot be skipped waits for the background job of its pipeline: the worker gets the waiting thread's priority
 // until its next job (priority inheritance; otherwise the render thread waits on a nice-10 thread that every other thread
 // preempts). The worker is the one thread compiling that key, so lending it the priority is the shortest wait: compiling the
 // key again on the render thread would only race the worker for the same driver work.
-void prewarm_lend_priority([[maybe_unused]] uint64_t worker) {
-#if defined(__ANDROID__) || defined(__linux__)
-    errno = 0;
-    const int own = getpriority(PRIO_PROCESS, 0); // this thread's nice value (Linux: per thread)
-    if (errno == 0 && own < prewarm_worker_nice)
-        prewarm_set_nice(worker, own);
-#endif
+void prewarm_lend_priority(uint64_t worker) {
+    priority_lender().lend(prewarm_thread_id(), worker);
+}
+
+// The calling thread if it is a background worker others may lend their priority to (id 0: it is not).
+struct BackgroundThread {
+    uint64_t id = 0;
+    int nice = 0; // its own priority
+    bool keep_loan = false; // a draw may be waiting for the whole job (prewarm claim), not only for the gate released now
+};
+thread_local BackgroundThread background_thread;
+
+void start_background_thread(int nice) {
+    background_thread = { prewarm_thread_id(), nice, false };
+    prewarm_set_nice(background_thread.id, nice);
+}
+
+// Takes the gate or waits for the thread that owns it, at no lower priority than the caller's.
+template <typename T>
+typename renderer::CompileGate<T>::Acquired acquire_gate(renderer::CompileGate<T> &gate) {
+    COMPILE_TIMER(wait_timer);
+    uint64_t waiter = 0;
+    const auto acquired = gate.acquire(background_thread.id, [&](uint64_t owner) {
+        COMPILE_TIMER_BEGIN(wait_timer, renderer::gate_wait_event());
+        if (!waiter)
+            waiter = prewarm_thread_id();
+        priority_lender().block(waiter, owner);
+    });
+    if (waiter)
+        priority_lender().unblock(waiter);
+    return acquired;
+}
+
+// after finish() / fail() of a gate this thread owned: nobody waits for it any more
+void drop_gate_loan() {
+    if (background_thread.id && !background_thread.keep_loan)
+        priority_lender().restore(background_thread.id, background_thread.nice);
 }
 } // namespace
 
@@ -115,6 +172,27 @@ void prewarm_lend_priority([[maybe_unused]] uint64_t worker) {
 #include <xxhash.h>
 #if ECV_ORACLE
 #include <ecv_gpu_trace.h>
+#endif
+
+#if ECV_LAB_PROF
+void renderer::log_compile_stats(const char *phase) {
+    CompileStats &s = compile_stats();
+    std::string line;
+    for (size_t i = 0; i < compile_event_count; i++) {
+        const CompileStats::Counter &c = s.events[i];
+        const uint32_t count = c.count.load();
+        if (count)
+            line += fmt::format("; {} {}x {:.1f} ms (max {:.1f})", compile_event_name(static_cast<CompileEvent>(i)) + 4, count, c.total_ns.load() / 1e6, c.max_ns.load() / 1e6);
+    }
+    static std::mutex mutex;
+    static std::string last_line;
+    const std::lock_guard<std::mutex> guard(mutex);
+    if (line.empty() || line == last_line)
+        return;
+    last_line = line;
+    LOG_WARN("compile stats: {}: {} frames, render thread blocked >8/33/100 ms in {}/{}/{}, worst {:.1f} ms{}", phase, s.frames.load(), // WARN: the lab log level hides INFO
+        s.frames_over[0].load(), s.frames_over[1].load(), s.frames_over[2].load(), s.worst_frame_ns.load() / 1e6, line);
+}
 #endif
 
 namespace renderer::vulkan {
@@ -395,7 +473,7 @@ void PipelineCache::init(bool support_rasterized_order_access) {
     // pipeline prewarm: capped and low priority so it never competes with the render and guest threads
     prewarm_workers.configure(PrewarmWorkers::default_thread_count(std::thread::hardware_concurrency()),
         [this](const PrewarmJob &job) { prewarm_run(job); },
-        [] { prewarm_set_nice(prewarm_thread_id(), prewarm_worker_nice); });
+        [] { start_background_thread(prewarm_worker_nice); });
 
     if (state.use_graphics_pipeline_library) {
         {
@@ -503,9 +581,11 @@ static uint64_t current_binary_id() {
     return XXH3_64bits(stamp, sizeof(stamp));
 }
 
-static renderer::vulkan::PipelineCacheIdentity pipeline_cache_identity(const vk::PhysicalDeviceProperties &props) {
+static renderer::vulkan::PipelineCacheIdentity pipeline_cache_identity(VKState &state) {
+    const vk::PhysicalDeviceProperties &props = state.physical_device_properties;
     renderer::vulkan::PipelineCacheIdentity id;
     id.binary_id = current_binary_id();
+    id.translator_hash = renderer::shader_cache_key(state); // translator sources and the shader-affecting configuration
     id.translator_version = static_cast<uint32_t>(shader::CURRENT_VERSION);
     id.driver_version = props.driverVersion;
     id.api_version = props.apiVersion;
@@ -516,15 +596,39 @@ static renderer::vulkan::PipelineCacheIdentity pipeline_cache_identity(const vk:
     return id;
 }
 
+// one file per driver: switching to a custom driver and back finds the cache of each
+static std::string pipeline_cache_prefix() {
+    return fmt::format("pipeline-cache-vk{}-", shader::CURRENT_VERSION);
+}
+
 static fs::path pipeline_cache_path(const VKState &state) {
-    return state.shaders_path / fmt::format("pipeline-cache-vk{}.dat", shader::CURRENT_VERSION);
+    const vk::PhysicalDeviceProperties &props = state.physical_device_properties;
+    std::array<uint32_t, 4 + VK_UUID_SIZE / 4> driver{ props.driverVersion, props.apiVersion, props.vendorID, props.deviceID };
+    std::memcpy(driver.data() + 4, props.pipelineCacheUUID.data(), VK_UUID_SIZE);
+    return state.shaders_path / fmt::format("{}{:016x}.dat", pipeline_cache_prefix(), XXH3_64bits(driver.data(), sizeof(driver)));
+}
+
+static std::filesystem::path foreign_blob_marker_path(const VKState &state) {
+    return std::filesystem::path((state.shaders_path / foreign_blob_marker_name).native());
+}
+
+void PipelineCache::watch_foreign_blob(uint64_t now_s, bool closing) {
+    if (foreign_blob_since_s == 0)
+        return;
+    const renderer::ShaderCacheStats &stats = renderer::shader_cache_stats();
+    const uint64_t made = stats.pipelines_compiled.load() + stats.pipelines_cached.load();
+    if (!closing && (made < foreign_blob_trusted_pipelines || now_s < foreign_blob_since_s + foreign_blob_trusted_seconds))
+        return;
+    foreign_blob_since_s = 0;
+    renderer::end_shader_cache_warmup(foreign_blob_marker_path(state));
 }
 
 void PipelineCache::read_pipeline_cache() {
     using namespace renderer::vulkan;
-    // the shader cache manifest was accepted: the prewarm list of the same directory is valid for it
     prewarm_load_list();
     const fs::path path = pipeline_cache_path(state);
+    foreign_blob_since_s = 0;
+    renderer::prune_cache_variants(std::filesystem::path(state.shaders_path.native()), "pipeline-cache-vk", pipeline_cache_prefix(), path.filename().string());
 
     fs::ifstream file(path, std::ios::in | std::ios::binary);
     if (!file.is_open())
@@ -534,7 +638,7 @@ void PipelineCache::read_pipeline_cache() {
     const uint64_t file_size = static_cast<uint64_t>(file.tellg());
     file.seekg(0);
 
-    // Never hand an unvalidated blob to the driver (B148: another build's blob crashed vkCreateGraphicsPipelines on Adreno at startup).
+    // Never hand an unvalidated blob to the driver (B148).
     auto discard = [&](CacheReject reason) {
         // lab-checkable: grep "pipeline cache: discarded"
         LOG_WARN("pipeline cache: discarded ({})", to_string(reason));
@@ -549,7 +653,8 @@ void PipelineCache::read_pipeline_cache() {
         return;
     }
     file.read(reinterpret_cast<char *>(&header), sizeof(header));
-    const CacheReject reject = validate_header(header, pipeline_cache_identity(state.physical_device_properties), file_size);
+    const PipelineCacheIdentity identity = pipeline_cache_identity(state);
+    const CacheReject reject = validate_header(header, identity, file_size);
     if (reject != CacheReject::None) {
         discard(reject);
         return;
@@ -565,6 +670,17 @@ void PipelineCache::read_pipeline_cache() {
     }
     file.close();
 
+    // a marker counts whoever wrote the file: the run that died may have saved the other build's entries as its own
+    const std::filesystem::path marker = foreign_blob_marker_path(state);
+    if (header.identity.binary_id != identity.binary_id || renderer::read_warmup_marker(marker) > 0) {
+        if (!renderer::begin_shader_cache_warmup(marker, nullptr, 1)) {
+            renderer::end_shader_cache_warmup(marker);
+            discard(CacheReject::Unsafe);
+            return;
+        }
+        foreign_blob_since_s = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    }
+
     vk::PipelineCacheCreateInfo cache_info{
         .initialDataSize = blob.size(),
         .pInitialData = blob.data()
@@ -574,16 +690,20 @@ void PipelineCache::read_pipeline_cache() {
         state.device.destroyPipelineCache(pipeline_cache);
         pipeline_cache = state.device.createPipelineCache(cache_info);
     }
-    // only now are the keys trusted: they describe pipelines this cache can serve quickly
+    // only now are the keys trusted: they describe pipelines this cache can serve quickly. Another translator may have made other
+    // SPIR-V for them
+    if (header.identity.translator_hash != identity.translator_hash)
+        keys.clear();
     for (const uint64_t key : keys)
         pipelines[key] = nullptr;
-    LOG_WARN("pipeline cache: loaded ({} pipelines, {} bytes)", keys.size(), blob.size()); // WARN: the lab log level hides INFO
+    LOG_WARN("pipeline cache: loaded ({} pipelines, {} bytes{})", keys.size(), blob.size(), foreign_blob_since_s ? ", written by another build" : ""); // WARN: the lab log level hides INFO
 }
 
 void PipelineCache::save_pipeline_cache() {
     if (!state.persist_shader_cache)
         return;
     using namespace renderer::vulkan;
+    COMPILE_SCOPE(CacheSave);
     // first save the shader hashes
     // do a copy for thread safety
     std::vector<ShadersHash> shader_cache_copy;
@@ -594,52 +714,113 @@ void PipelineCache::save_pipeline_cache() {
     renderer::save_shaders_cache_hashs(state, shader_cache_copy);
     prewarm_save_list();
     prewarm_log();
+    COMPILE_STATS_LOG("so far");
 
-    std::vector<uint8_t> pipeline_data;
+    if (pipelines.empty())
+        return;
+
+    // Serialising the driver cache and writing the file take tens of milliseconds and grow with the cache: the writer thread does
+    // both. The keys are copied here, the map belongs to the render thread. A pipeline created after this copy may be
+    // saved without its key; the next session then only treats it as new.
+    std::vector<uint64_t> keys;
+    keys.reserve(pipelines.size());
     {
-        std::shared_lock<std::shared_mutex> cache_lock(pipeline_cache_mutex);
-        pipeline_data = state.device.getPipelineCacheData(pipeline_cache);
+        // the blob does not have the pipelines whose worker cache is not merged yet (saved again after the merge)
+        const std::lock_guard<std::mutex> guard(scene_caches_mutex);
+        for (const auto &[hash, _] : pipelines)
+            if (!scene_merge.contains(hash))
+                keys.push_back(hash);
     }
-    if (pipeline_data.empty())
-        // No pipeline was created
-        return;
-
-    const fs::path path = pipeline_cache_path(state);
-    // write next to the real file and rename, a crash or a full disk can no longer leave a truncated cache
-    const fs::path tmp_path = fs::path(path.string() + ".tmp");
-    fs::ofstream file(tmp_path, std::ios::out | std::ios::binary | std::ios::trunc);
-    if (!file.is_open())
-        return;
-
-    LOG_INFO("Saving pipeline cache...");
-
-    const PipelineCacheFileHeader header = make_header(pipeline_cache_identity(state.physical_device_properties), pipeline_data.size(),
-        XXH3_64bits(pipeline_data.data(), pipeline_data.size()), pipelines.size());
-    file.write(reinterpret_cast<const char *>(&header), sizeof(header));
-    for (auto &[hash, _] : pipelines) {
-        const uint64_t key = hash;
-        file.write(reinterpret_cast<const char *>(&key), sizeof(key));
-    }
-    file.write(reinterpret_cast<const char *>(pipeline_data.data()), static_cast<std::streamsize>(pipeline_data.size()));
-    file.close();
-    if (!file.good()) {
-        LOG_WARN("Could not write the pipeline cache, keeping the previous one.");
-        boost::system::error_code ignored;
-        fs::remove(tmp_path, ignored);
-        return;
-    }
-    boost::system::error_code rename_ec;
-    fs::rename(tmp_path, path, rename_ec);
-    if (rename_ec) {
-        LOG_WARN("Could not replace the pipeline cache: {}", rename_ec.message());
-        return;
-    }
-    LOG_WARN("pipeline cache: saved ({} pipelines)", pipelines.size());
     last_saved_pipeline_count = pipelines.size();
     last_save_time_s = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+
+    cache_save_running.store(true, std::memory_order_release);
+    const fs::path path = pipeline_cache_path(state);
+    renderer::write_shader_cache_file(path, [this, identity = pipeline_cache_identity(state), keys = std::move(keys), path]() -> std::vector<uint8_t> {
+        struct Done {
+            std::atomic<bool> &running;
+            ~Done() { running.store(false, std::memory_order_release); }
+        } done{ cache_save_running };
+        // writes the file itself, to know whether that worked: nothing left for the caller to write
+        write_pipeline_cache(identity, keys, path);
+        return {};
+    });
+}
+
+void PipelineCache::write_pipeline_cache(const PipelineCacheIdentity &identity, const std::vector<uint64_t> &keys, const fs::path &path) {
+    // The driver may lock its cache for the whole serialisation, and a compile on the render thread then waits for this thread:
+    // normal priority for that part. The file is background work.
+    prewarm_set_nice(prewarm_thread_id(), 0);
+    const size_t blob_offset = pipeline_cache_blob_offset(keys.size());
+    std::vector<uint8_t> file;
+    vk::Result result = vk::Result::eIncomplete;
+    {
+        COMPILE_SCOPE(CacheSerialize);
+        // shared: other threads keep compiling into the cache, it only must not be merged into or replaced
+        std::shared_lock<std::shared_mutex> cache_lock(pipeline_cache_mutex);
+        // the cache can grow between the two calls. A blob cut short by that is still valid (the driver writes whole entries)
+        for (int attempt = 0; attempt < 4 && result == vk::Result::eIncomplete; attempt++) {
+            size_t blob_size = 0;
+            result = state.device.getPipelineCacheData(pipeline_cache, &blob_size, nullptr);
+            if (result != vk::Result::eSuccess || blob_size == 0)
+                break;
+            file.resize(blob_offset + blob_size);
+            result = state.device.getPipelineCacheData(pipeline_cache, &blob_size, file.data() + blob_offset);
+            file.resize(blob_offset + blob_size);
+        }
+    }
+    prewarm_set_nice(prewarm_thread_id(), prewarm_worker_nice);
+
+    bool written = false;
+    if ((result == vk::Result::eSuccess || result == vk::Result::eIncomplete) && file.size() > blob_offset) {
+        COMPILE_SCOPE(CacheWrite);
+        seal_pipeline_cache_file(file, identity, keys, XXH3_64bits(file.data() + blob_offset, file.size() - blob_offset));
+        written = renderer::write_file_atomic(std::filesystem::path(path.native()), file);
+    }
+    if (!written) {
+        LOG_WARN("pipeline cache: not saved ({}, {} bytes), keeping the previous file", vk::to_string(result), file.size());
+        next_pipeline_cache_save = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()) + 30;
+        return;
+    }
+    LOG_WARN("pipeline cache: saved ({} pipelines, {} bytes)", keys.size(), file.size() - blob_offset);
+}
+
+bool PipelineCache::merge_scene_caches(bool wait) {
+    std::vector<vk::PipelineCache> &caches = scene_compile_pool.caches;
+    const bool merged = scene_merge.run(pipeline_cache_mutex, wait, [&](const std::vector<size_t> &slots) {
+        COMPILE_SCOPE(CacheMerge);
+        std::vector<vk::PipelineCache> dirty;
+        dirty.reserve(slots.size());
+        for (const size_t slot : slots)
+            if (caches[slot]) // null: already merged, its replacement could not be created (compiles then use the main cache)
+                dirty.push_back(caches[slot]);
+        if (!dirty.empty())
+            state.device.mergePipelineCaches(pipeline_cache, dirty);
+        for (const size_t slot : slots) {
+            state.device.destroyPipelineCache(caches[slot]);
+            caches[slot] = nullptr;
+            caches[slot] = state.device.createPipelineCache({});
+        }
+    });
+    scene_merge_pending.store(!merged, std::memory_order_relaxed);
+    return merged;
+}
+
+void PipelineCache::merge_pending_scene_caches(bool wait) {
+    // (without the lock the flag is only a hint for the frame poll; the final merge takes the lock and looks itself)
+    if (!wait && !scene_merge_pending.load(std::memory_order_relaxed))
+        return;
+    const std::lock_guard<std::mutex> guard(scene_caches_mutex);
+    if (scene_merge.empty() || !merge_scene_caches(wait))
+        return;
+    // a save that already ran did not have these: save again unless one is due anyway
+    uint64_t none = std::numeric_limits<uint64_t>::max();
+    const auto time_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    next_pipeline_cache_save.compare_exchange_strong(none, static_cast<uint64_t>(time_s) + pipeline_cache_save_delay);
 }
 
 void PipelineCache::cleanup() {
+    watch_foreign_blob(0, true);
     // stop scene compile pool before touching pipeline_cache or shaders
     {
         std::unique_lock<std::mutex> lock(scene_compile_pool.mutex);
@@ -656,6 +837,8 @@ void PipelineCache::cleanup() {
             state.device.destroyPipelineCache(cache);
     }
     scene_compile_pool.caches.clear();
+    scene_merge.clear();
+    scene_merge_pending = false;
 
     // stop threads
     prewarm_stop();
@@ -877,7 +1060,7 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
     }
     // another thread may be compiling the same exact shader at the same time
     // it's no use re-compiling it, so wait (blocking, not spinning) for the other thread being done
-    const auto acquired = gate->acquire();
+    const auto acquired = acquire_gate(*gate);
     if (acquired.status == CompileGate<vk::ShaderModule>::Status::Failed)
         return make_stage(nullptr);
     if (acquired.status == CompileGate<vk::ShaderModule>::Status::Ready)
@@ -892,6 +1075,7 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
             module = load_cached_shader_module(variant_hash);
 
         if (!module) {
+            COMPILE_SCOPE(ShaderTranslate);
             const std::string hash_text = hex_string(variant_hash);
 
             LOG_INFO("Generating vulkan spv shader {}", hash_text);
@@ -936,6 +1120,7 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
         gate->finish(module);
     else
         gate->fail(permanent_failure);
+    drop_gate_loan();
 
     return make_stage(module);
 }
@@ -1334,7 +1519,7 @@ const VertexInputDynamicCache &PipelineCache::get_vertex_input_dynamic(const Sce
 }
 
 void PipelineCache::compiler_thread(MemState &mem) {
-    prewarm_set_nice(prewarm_thread_id(), 5);
+    start_background_thread(async_compile_nice);
     moodycamel::ConsumerToken consumer_token(pipeline_compile_queue);
 
     // just a single loop, waiting for a pipeline compile request and compiling it
@@ -1346,7 +1531,11 @@ void PipelineCache::compiler_thread(MemState &mem) {
             // use this as an instruction to stop the thread
             break;
 
-        vk::Pipeline pipeline = compile_pipeline(request->type, request->render_pass, *request->vertex_program_gxm, *request->fragment_program_gxm, request->vertex_source, request->fragment_source, *request->get_record(), request->hints, mem, request->ds, request->variant, request->samples);
+        vk::Pipeline pipeline;
+        {
+            COMPILE_SCOPE(AsyncCompile);
+            pipeline = compile_pipeline(request->type, request->render_pass, *request->vertex_program_gxm, *request->fragment_program_gxm, request->vertex_source, request->fragment_source, *request->get_record(), request->hints, mem, request->ds, request->variant, request->samples);
+        }
         // mark a refused pipeline as failed rather than leaving it null, which would make every
         // later draw queue the same doomed compilation again
         *request->pipeline = pipeline ? pipeline : kPipelineFailed;
@@ -1440,10 +1629,9 @@ vk::CullModeFlags PipelineCache::draw_cull_mode(SceGxmCullMode guest, dsmodel::P
     return cull_mode;
 }
 
-std::shared_ptr<shader::FetchLiftModule> &PipelineCache::fetch_lift_slot(const SceGxmProgram &program, const Sha256Hash &hash, const shader::Hints &hints) {
-    const uint32_t used_textures_mask = static_cast<uint32_t>(gxp::get_textures_used(program).to_ulong());
-    const auto variant_hash = vulkan_shader_variant_hash(hash, false, hints, used_textures_mask, false);
-    const auto found = fetch_lift_modules.find(variant_hash);
+std::shared_ptr<shader::FetchLiftModule> &PipelineCache::fetch_lift_slot(const SceGxmProgram &program, const FragmentProgram &fragment_program, const shader::Hints &hints) {
+    const FragmentVariantKey key(fragment_program.hash, hints, static_cast<uint32_t>(fragment_program.textures_used.to_ulong()));
+    const auto found = fetch_lift_modules.find(key);
     if (found != fetch_lift_modules.end())
         return found->second;
     // the program as the pipeline runs it, with its fetch read from the subpass input (translated once, never written to the cache)
@@ -1452,7 +1640,7 @@ std::shared_ptr<shader::FetchLiftModule> &PipelineCache::fetch_lift_slot(const S
     std::shared_ptr<shader::FetchLiftModule> module;
     if (!spirv.empty())
         module = shader::FetchLiftModule::parse(spirv.data(), spirv.size());
-    return fetch_lift_modules.emplace(variant_hash, std::move(module)).first->second;
+    return fetch_lift_modules.emplace(key, std::move(module)).first->second;
 }
 
 template <typename Builder>
@@ -1462,7 +1650,7 @@ static vk::Pipeline acquire_or_build_gpl_lib(std::mutex &mtx, unordered_map_stab
         std::lock_guard<std::mutex> lock(mtx);
         gate = &map.try_emplace(key).first->second;
     }
-    const auto acquired = gate->acquire();
+    const auto acquired = acquire_gate(*gate);
     if (acquired.status == CompileGate<vk::Pipeline>::Status::Ready)
         return acquired.value;
     if (acquired.status == CompileGate<vk::Pipeline>::Status::Failed)
@@ -1470,17 +1658,18 @@ static vk::Pipeline acquire_or_build_gpl_lib(std::mutex &mtx, unordered_map_stab
 
     vk::Pipeline lib = nullptr;
     try {
+        COMPILE_SCOPE(LibraryBuild);
         lib = build_fn();
     } catch (const vk::SystemError &e) {
         LOG_WARN("GPL library creation failed: {}", e.what());
         lib = nullptr;
     }
-    if (lib) {
+    if (lib)
         gate->finish(lib);
-        return lib;
-    }
-    gate->fail(false);
-    return nullptr;
+    else
+        gate->fail(false);
+    drop_gate_loan();
+    return lib;
 }
 
 static uint64_t gpl_rp_compat_key(const RenderPassArgs &args) {
@@ -1726,6 +1915,7 @@ void PipelineCache::gpl_lto_worker() {
             .flags = vk::PipelineCreateFlagBits::eLinkTimeOptimizationEXT,
             .layout = job.layout,
         };
+        COMPILE_SCOPE(LtoLink);
         std::shared_lock<std::shared_mutex> cache_lock(pipeline_cache_mutex);
         const auto res = state.device.createGraphicsPipeline(pipeline_cache, lto_ci);
             if (res.result == vk::Result::eSuccess && res.value) {
@@ -2277,7 +2467,12 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
     {
         PrewarmEntry entry;
         if (state.persist_shader_cache && make_prewarm_entry(entry, key, check, type, render_pass, vertex_program_gxm, fragment_program_gxm, record, context.shader_hints, ds_info, variant, samples)) {
-            const auto claim = prewarm.claim(key, check, entry.state, !compile_pipeline_async, prewarm_lend_priority);
+            COMPILE_TIMER(wait_timer);
+            const auto claim = prewarm.claim(key, check, entry.state, !compile_pipeline_async, [&](uint64_t worker) {
+                prewarm_lend_priority(worker);
+                COMPILE_TIMER_BEGIN(wait_timer, CompileEvent::PrewarmWait);
+            });
+            COMPILE_TIMER_END(wait_timer);
             if (claim.kind == PrewarmScheduler::Claim::Running) {
                 // skippable draw: like an async compile, it is drawn once the worker is done
                 if (!already_in_cache)
@@ -2299,6 +2494,7 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
     }
 
     if (compile_pipeline_async && state.use_pipeline_cache_control) {
+        COMPILE_SCOPE(CacheProbe);
         if (const vk::Pipeline fast_hit = compile_pipeline(pipe_type, render_pass, vertex_program_gxm, fragment_program_gxm, vertex_source, fragment_source, record, context.shader_hints, mem, ds_info, variant, samples, true)) {
             renderer::shader_cache_stats().pipelines_cached++;
             it->second = fast_hit;
@@ -2345,6 +2541,7 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
 #endif
         vk::Pipeline result;
         {
+            COMPILE_SCOPE(SyncCompile);
             prepared_work::Scope preparing(prepared_work::Kind::Pipeline);
             result = compile_pipeline(pipe_type, render_pass, vertex_program_gxm, fragment_program_gxm, vertex_source, fragment_source, record, context.shader_hints, mem, ds_info, variant, samples, false, key);
         }
@@ -2520,6 +2717,8 @@ uint64_t prewarm_fragment_id(const SceGxmFragmentProgram &program) {
 // An entry's state: every input of compile_pipeline that is not one of the two program objects, in a fixed little-endian
 // layout (record prefix bytes, then 53 u32 fields). Unused texture slots are zeroed: the shaders do not read them.
 constexpr uint32_t prewarm_state_u32_count = 53;
+// bump when the code below reads the same state differently (the layout itself is in ECV_PIPELINE_RECIPE_HASH)
+constexpr uint64_t prewarm_recipe_version = 8;
 constexpr uint32_t prewarm_state_size = static_cast<uint32_t>(record_pipeline_len) + 4 * prewarm_state_u32_count;
 
 struct PrewarmRecipe {
@@ -2667,11 +2866,11 @@ void PipelineCache::prewarm_note_use(PrewarmEntry &&entry, bool is_new) {
 
 PrewarmListIdentity PipelineCache::prewarm_identity() {
     PrewarmListIdentity id;
-    id.build_id = current_binary_id();
-    id.shader_key = renderer::shader_cache_key(state);
+    id.recipe_hash = ECV_PIPELINE_RECIPE_HASH;
+    id.shader_key = state.get_features_mask();
     // what decides how an entry's state turns into a pipeline, chosen at start-up (self-tests, probed capabilities)
     const uint64_t path[] = {
-        7ull, state.use_dynamic_rendering, support_coherent_framebuffer_fetch, state.eds_dynamic_mask, state.use_vertex_input_dynamic_state, state.use_graphics_pipeline_library, state.use_copy_snapshot,
+        prewarm_recipe_version, state.use_dynamic_rendering, support_coherent_framebuffer_fetch, state.eds_dynamic_mask, state.use_vertex_input_dynamic_state, state.use_graphics_pipeline_library, state.use_copy_snapshot,
         static_cast<uint64_t>(state.gpu_strategy.depth_range), static_cast<uint64_t>(state.deep_stencil_use),
         state.gpu_caps.fill_mode_non_solid, static_cast<uint64_t>(state.physical_device_features.wideLines),
         state.features.support_shader_interlock, state.features.preserve_f16_nan_as_u16, state.features.direct_fragcolor,
@@ -2682,11 +2881,16 @@ PrewarmListIdentity PipelineCache::prewarm_identity() {
     return id;
 }
 
-static fs::path prewarm_list_path(const VKState &state) {
-    return state.shaders_path / fmt::format("pipeline-list-vk{}.dat", shader::CURRENT_VERSION);
+// one list per render path, like the pipeline caches: the path follows from the driver
+static fs::path prewarm_list_path(const VKState &state, const PrewarmListIdentity &id) {
+    const uint64_t parts[] = { id.path_key, id.shader_key };
+    return state.shaders_path / fmt::format("pipeline-list-vk{}-{:016x}.dat", shader::CURRENT_VERSION, XXH3_64bits(parts, sizeof(parts)));
 }
 
 void PipelineCache::prewarm_load_list(bool read_file) {
+    if (!read_file) {
+        COMPILE_STATS_RESET(); // a new game (get_shaders_cache_hashs)
+    }
     // the previous game's jobs and programs are gone; a new game's jobs are accepted again
     prewarm_workers.stop();
     prewarm_workers.rearm();
@@ -2699,10 +2903,13 @@ void PipelineCache::prewarm_load_list(bool read_file) {
     }
     std::vector<PrewarmEntry> entries;
     if (read_file && !state.shaders_path.empty()) {
-        const fs::path path = prewarm_list_path(state);
+        const PrewarmListIdentity identity = prewarm_identity();
+        const fs::path path = prewarm_list_path(state, identity);
+        renderer::prune_cache_variants(std::filesystem::path(state.shaders_path.native()), "pipeline-list-vk",
+            fmt::format("pipeline-list-vk{}-", shader::CURRENT_VERSION), path.filename().string());
         std::vector<uint8_t> bytes;
         if (renderer::read_shader_cache_file(path, bytes)) {
-            const PrewarmListReject reject = decode_prewarm_list(bytes.data(), bytes.size(), prewarm_identity(), entries);
+            const PrewarmListReject reject = decode_prewarm_list(bytes.data(), bytes.size(), identity, entries);
             if (reject != PrewarmListReject::None) {
                 LOG_WARN("prewarm: list discarded ({})", to_string(reject));
                 boost::system::error_code ignored;
@@ -2742,8 +2949,9 @@ void PipelineCache::prewarm_save_list() {
         loaded = prewarm_loaded;
     }
     fs::create_directories(state.shaders_path);
-    renderer::write_shader_cache_file(prewarm_list_path(state),
-        [id = prewarm_identity(), fresh = std::move(fresh), saved = std::move(saved), loaded = std::move(loaded)]() mutable {
+    const PrewarmListIdentity identity = prewarm_identity();
+    renderer::write_shader_cache_file(prewarm_list_path(state, identity),
+        [id = identity, fresh = std::move(fresh), saved = std::move(saved), loaded = std::move(loaded)]() mutable {
             saved->insert(saved->end(), std::make_move_iterator(fresh.begin()), std::make_move_iterator(fresh.end()));
             return encode_prewarm_list(id, merge_prewarm_list(*saved, *loaded));
         });
@@ -2881,8 +3089,12 @@ void PipelineCache::prewarm_run(const PrewarmJob &job) {
     MemState &mem = *state.mem;
     const uint64_t thread_id = prewarm_thread_id();
     // back to background priority if a waiting draw lent this thread its own for the previous job
-    prewarm_set_nice(thread_id, prewarm_worker_nice);
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const bool loading = now_ms - last_present_ms.load(std::memory_order_relaxed) > prewarm_loading_after_ms;
+    background_thread.nice = loading ? prewarm_loading_nice : prewarm_worker_nice;
+    priority_lender().restore(thread_id, background_thread.nice);
     const bool is_pipeline = job.kind == PrewarmJob::Kind::Pipeline;
+    background_thread.keep_loan = is_pipeline;
     PrewarmEntry entry;
     if (is_pipeline ? !prewarm.begin(job.key, entry, thread_id) : (job.from_list && !prewarm.peek(job.key, entry)))
         return;
@@ -2934,9 +3146,12 @@ void PipelineCache::prewarm_run(const PrewarmJob &job) {
             set_vertex_hints(hints, *vertex_program, state.features.enable_memory_mapping);
             const auto vertex_source = capture_program_source(*vertex_program, mem);
             const auto fragment_source = capture_program_source(*fragment_program, mem);
+            COMPILE_TIMER(timer);
+            COMPILE_TIMER_BEGIN(timer, CompileEvent::PrewarmCompile);
             const vk::Pipeline pipeline = (vertex_source.get() && fragment_source.get())
                 ? compile_pipeline(recipe.type, render_pass, *vertex_program, *fragment_program, vertex_source, fragment_source, recipe.record, hints, mem, recipe.ds, recipe.variant, recipe.samples)
                 : vk::Pipeline{};
+            COMPILE_TIMER_END(timer);
             finished = true;
             if (!prewarm.finish(job.key, std::bit_cast<uint64_t>(pipeline)) && pipeline)
                 destroy_pipeline(pipeline); // a draw took the key with another state meanwhile
@@ -3088,6 +3303,7 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
         GxmRecordState record;
         shader::Hints hints;
         vk::Pipeline result{};
+        vk::PipelineCache result_cache{}; // the worker cache that holds its driver data (null: the main cache)
         PrewarmEntry prewarm_entry;
         bool has_prewarm_entry = false;
         bool prewarm_is_new = false;
@@ -3095,6 +3311,8 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
 
     std::vector<SceneCompileJob> candidates;
     std::unordered_set<uint64_t> seen_keys;
+    bool state_changed = true; // since the last draw, anything the pipelines depend on
+    SceGxmPrimitiveType last_draw_type = SCE_GXM_PRIMITIVE_TRIANGLES;
 
     bool stop_scan = false;
     for (Command *cmd = first_cmd; cmd != nullptr && !stop_scan; cmd = (cmd == last_cmd) ? nullptr : cmd->next) {
@@ -3113,6 +3331,10 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
         case CommandOpcode::SetState: {
             CommandHelper helper(cmd);
             const GXMState state_id = helper.pop<GXMState>();
+            // draws mostly differ only in these, and no pipeline depends on them
+            if (state_id != GXMState::UniformBuffer && state_id != GXMState::VertexStream && state_id != GXMState::Texture
+                && state_id != GXMState::Viewport && state_id != GXMState::RegionClip)
+                state_changed = true;
             switch (state_id) {
             case GXMState::Program: {
                 const Ptr<void> program = helper.pop<Ptr<void>>();
@@ -3254,10 +3476,14 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
             if (!state.features.use_mask_bit && fragment_program_gxm->is_maskupdate)
                 break;
 
-            const auto vertex_source = capture_program_source(*vertex_program_gxm, mem);
-            const auto fragment_source = capture_program_source(*fragment_program_gxm, mem);
-            const SceGxmProgram *gxm_fragment_shader = fragment_source.get();
-            if (!vertex_source.get() || !gxm_fragment_shader)
+            // the same state as the draw before it: the same pipelines, already looked at
+            if (!state_changed && draw_type == last_draw_type)
+                break;
+            state_changed = false;
+            last_draw_type = draw_type;
+
+            const SceGxmProgram *gxm_fragment_shader = get_program(*fragment_program_gxm, mem);
+            if (!get_program(*vertex_program_gxm, mem) || !gxm_fragment_shader)
                 break;
 
             // Skip only draws that can genuinely trigger fetch_lift (decide_fetch_lift_impl in scene.cpp);
@@ -3287,8 +3513,10 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
 
             const bool draws_mask_update = state.features.use_mask_bit && context.mask_image && fragment_program_gxm->is_maskupdate;
             shadow_rec.mask_test = shadow_mask_active && !draws_mask_update;
-            if (draws_mask_update)
+            if (draws_mask_update && !shadow_mask_active) {
                 shadow_mask_active = true;
+                state_changed = true; // the next draw is tested against the mask
+            }
 
             const bool use_shader_interlock = state.features.support_shader_interlock && gxm_fragment_shader->is_frag_color_used();
             const vk::RenderPass render_pass = use_shader_interlock ? context.current_shader_interlock_pass : context.current_render_pass;
@@ -3319,11 +3547,10 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
                     prefix, shadow_rec.color_surface.colorFormat, fragment_program.blending_hash, pipe_vertex_key,
                     pipe_type, false, ds_info, pipe_depth_test, pipe_stencil_test, pipe_variant, samples, pipeline_checks);
 
-                if (!seen_keys.insert(key).second)
-                    continue;
-
                 const auto it = pipelines.find(key);
                 if (it != pipelines.end() && it->second != nullptr)
+                    continue;
+                if (!seen_keys.insert(key).second)
                     continue;
 
                 SceneCompileJob job;
@@ -3336,8 +3563,8 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
                 job.render_pass = render_pass;
                 job.vertex_program_gxm = vertex_program_gxm;
                 job.fragment_program_gxm = fragment_program_gxm;
-                job.vertex_source = vertex_source;
-                job.fragment_source = fragment_source;
+                job.vertex_source = capture_program_source(*vertex_program_gxm, mem);
+                job.fragment_source = capture_program_source(*fragment_program_gxm, mem);
                 job.record = shadow_rec;
                 job.hints = shadow_hints;
                 job.hints.color_format = shadow_rec.color_surface.colorFormat;
@@ -3390,6 +3617,7 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
 
     if (jobs.size() < 2) {
         for (SceneCompileJob &job : jobs) {
+            COMPILE_SCOPE(SyncCompile);
             const vk::Pipeline compiled = compile_pipeline(
                 job.pipe_type, job.render_pass, *job.vertex_program_gxm, *job.fragment_program_gxm,
                 job.vertex_source, job.fragment_source, job.record, job.hints, mem, ds_info, job.variant,
@@ -3408,6 +3636,8 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
         return;
     }
 
+    COMPILE_SCOPE(ScenePrecompile);
+    const std::lock_guard<std::mutex> scene_caches_guard(scene_caches_mutex);
     const uint32_t hw = std::thread::hardware_concurrency();
     const size_t total_threads = static_cast<size_t>(std::clamp(hw > 2u ? hw - 2u : 2u, 2u, 6u));
     if (scene_compile_pool.caches.empty()) {
@@ -3458,30 +3688,19 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
         PipelineDsInfo ds_info;
         vk::SampleCountFlagBits samples;
         bool use_gpl;
-        std::vector<std::atomic<bool>> dirty_caches;
-        vk::PipelineCache base_caches[6]{};
-    } dispatch{ &jobs, &mem, ds_info, samples, state.use_graphics_pipeline_library, std::vector<std::atomic<bool>>(total_threads) };
-    for (size_t i = 0; i < total_threads; i++) {
-        dispatch.dirty_caches[i].store(false, std::memory_order_relaxed);
-        dispatch.base_caches[i] = scene_compile_pool.caches[i];
-    }
+    } dispatch{ &jobs, &mem, ds_info, samples, state.use_graphics_pipeline_library };
 
     const auto run_one = +[](PipelineCache *self, void *ctx_v, size_t idx, vk::PipelineCache worker_cache) {
         auto *d = static_cast<DispatchCtx *>(ctx_v);
         SceneCompileJob &job = (*d->jobs)[idx];
         const vk::PipelineCache use_cache = job.already_in_cache ? vk::PipelineCache{} : worker_cache;
+        COMPILE_SCOPE(SceneCompile);
         job.result = self->compile_pipeline(
             job.pipe_type, job.render_pass, *job.vertex_program_gxm, *job.fragment_program_gxm,
             job.vertex_source, job.fragment_source, job.record, job.hints, *d->mem, d->ds_info, job.variant,
             d->samples, false, d->use_gpl ? job.key : 0, use_cache);
-        if (job.result && !job.already_in_cache) {
-            for (size_t i = 0; i < d->dirty_caches.size(); i++) {
-                if (d->base_caches[i] == worker_cache) {
-                    d->dirty_caches[i].store(true, std::memory_order_relaxed);
-                    break;
-                }
-            }
-        }
+        if (use_cache)
+            job.result_cache = use_cache;
     };
 
     {
@@ -3510,23 +3729,15 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
         });
     }
 
-    std::vector<vk::PipelineCache> dirty;
-    dirty.reserve(total_threads);
-    for (size_t i = 0; i < total_threads; i++) {
-        if (dispatch.dirty_caches[i].load(std::memory_order_relaxed))
-            dirty.push_back(scene_compile_pool.caches[i]);
+    const std::vector<vk::PipelineCache> &worker_caches = scene_compile_pool.caches;
+    for (const SceneCompileJob &job : jobs) {
+        if (job.result && job.result_cache)
+            scene_merge.add(static_cast<size_t>(std::find(worker_caches.begin(), worker_caches.end(), job.result_cache) - worker_caches.begin()), job.key);
     }
-    if (!dirty.empty()) {
-        {
-            std::unique_lock<std::shared_mutex> cache_lock(pipeline_cache_mutex);
-            state.device.mergePipelineCaches(pipeline_cache, dirty);
-        }
-        for (size_t i = 0; i < total_threads; i++) {
-            if (dispatch.dirty_caches[i].load(std::memory_order_relaxed)) {
-                state.device.destroyPipelineCache(scene_compile_pool.caches[i]);
-                scene_compile_pool.caches[i] = state.device.createPipelineCache({});
-            }
-        }
+    // The pipelines are usable already, the merge only matters for the saved cache. Every background compile holds the cache lock for
+    // its whole driver call, so never wait for them here: swap_window tries again each frame.
+    if (!merge_scene_caches(false)) {
+        COMPILE_SCOPE(MergeDeferred);
     }
 
     bool any_compiled = false;

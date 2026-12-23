@@ -1081,6 +1081,65 @@ static uintptr_t extract_fault_lr(ucontext_t *context) {
 #endif
 }
 
+struct FaultAccess {
+    bool executing = false;
+    bool writing = false;
+};
+
+static FaultAccess decode_fault_access(const ucontext_t *context) {
+    FaultAccess access;
+#ifdef __aarch64__
+#ifdef __APPLE__
+    const uint32_t esr = context->uc_mcontext->__es.__esr;
+#else
+    uint64_t esr = 0;
+    bool have_esr = false;
+    const _aarch64_ctx *ctx = reinterpret_cast<const _aarch64_ctx *>(context->uc_mcontext.__reserved);
+    while (ctx->magic != 0) {
+        if (ctx->magic == ESR_MAGIC) {
+            esr = reinterpret_cast<const esr_context *>(ctx)->esr;
+            have_esr = true;
+            break;
+        }
+        ctx = reinterpret_cast<const _aarch64_ctx *>(reinterpret_cast<const uint8_t *>(ctx) + ctx->size);
+    }
+#endif
+    // https://developer.arm.com/documentation/ddi0595/2021-03/AArch64-Registers/ESR-EL1--Exception-Syndrome-Register--EL1-
+#ifdef __APPLE__
+    constexpr bool have_esr = true;
+#endif
+    const uint32_t exception_class = have_esr ? (static_cast<uint32_t>(esr) >> 26) : 0;
+    access.executing = have_esr && ((exception_class == 0b100000) || (exception_class == 0b100001));
+    const bool is_data_abort = (exception_class == 0b100100) || (exception_class == 0b100101);
+    access.writing = is_data_abort && (esr & (1 << 6));
+#else
+#ifdef __APPLE__
+    const uint64_t err = context->uc_mcontext->__es.__err;
+#else
+    const uint64_t err = context->uc_mcontext.gregs[REG_ERR];
+#endif
+    access.executing = err & 0x10;
+    access.writing = err & 0x2;
+#endif
+    return access;
+}
+
+static bool open_protected_guest_page(int sig, const siginfo_t *info, const ucontext_t *context) {
+    if (sig == SIGABRT || sig == SIGILL)
+        return false;
+    const FaultAccess access = decode_fault_access(context);
+    // no handler yet: the signal handlers were installed by a start-up probe before the guest memory exists
+    return !access.executing && access_violation_handler
+        && access_violation_handler(reinterpret_cast<uint8_t *>(info->si_addr), access.writing);
+}
+
+bool resolve_guest_access_fault(int sig, void *info, void *context) noexcept {
+    // a bus error is not about protection (an unaligned exclusive access): signal_handler reports it
+    if (sig != SIGSEGV || t_fault_probe_active)
+        return false;
+    return open_protected_guest_page(sig, static_cast<const siginfo_t *>(info), static_cast<const ucontext_t *>(context));
+}
+
 static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
     auto context = static_cast<ucontext_t *>(uct);
 
@@ -1117,48 +1176,8 @@ static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
     }
 #endif
 
-    if (sig != SIGABRT && sig != SIGILL) {
-#ifdef __aarch64__
-#ifdef __APPLE__
-        const uint32_t esr = context->uc_mcontext->__es.__esr;
-#else
-        uint64_t esr = 0;
-        bool have_esr = false;
-        _aarch64_ctx *ctx = reinterpret_cast<_aarch64_ctx *>(context->uc_mcontext.__reserved);
-        while (ctx->magic != 0) {
-            if (ctx->magic == ESR_MAGIC) {
-                esr = reinterpret_cast<esr_context *>(ctx)->esr;
-                have_esr = true;
-                break;
-            }
-            ctx = reinterpret_cast<_aarch64_ctx *>(reinterpret_cast<uint8_t *>(ctx) + ctx->size);
-        }
-#endif
-        // https://developer.arm.com/documentation/ddi0595/2021-03/AArch64-Registers/ESR-EL1--Exception-Syndrome-Register--EL1-
-#ifdef __APPLE__
-        constexpr bool have_esr = true;
-#endif
-        const uint32_t exception_class = have_esr ? (static_cast<uint32_t>(esr) >> 26) : 0;
-        const bool is_executing = have_esr && ((exception_class == 0b100000) || (exception_class == 0b100001));
-        const bool is_data_abort = (exception_class == 0b100100) || (exception_class == 0b100101);
-        const bool is_writing = is_data_abort && (esr & (1 << 6));
-#else
-#ifdef __APPLE__
-        const uint64_t err = context->uc_mcontext->__es.__err;
-#else
-        const uint64_t err = context->uc_mcontext.gregs[REG_ERR];
-#endif
-        const bool is_executing = err & 0x10;
-        const bool is_writing = err & 0x2;
-#endif
-
-        // no handler yet: the signal handlers were installed by a start-up probe before the guest memory exists
-        if (!is_executing && access_violation_handler) {
-            if (access_violation_handler(reinterpret_cast<uint8_t *>(info->si_addr), is_writing)) {
-                return;
-            }
-        }
-    }
+    if (open_protected_guest_page(sig, info, context))
+        return;
 
 #ifndef NDEBUG
     // Genuine crash so record it in our log and flush as users can rarely logcat.
@@ -1258,19 +1277,19 @@ static void install_signal_handlers() {
     }
 }
 
-static std::atomic<bool> g_signal_handlers_installed{ false };
+// Once per process: dynarmic installs its own handler in front of this one with the first JIT and passes on what is not
+// a fastmem access. Installing again for a later session (LoadExec, another game in the same process) would drop
+// dynarmic's handler, and a guest access to a bad address would end the process instead of taking the JIT's callback.
+// The fault probes below may come first, before the guest memory exists (renderer start-up self-test); the signal handler
+// jumps back to a probe before it would look for an access violation handler.
+static void ensure_signal_handlers() {
+    static std::once_flag installed;
+    std::call_once(installed, install_signal_handlers);
+}
 
 static void register_access_violation_handler(const AccessViolationHandler &handler) {
     access_violation_handler = handler;
-    install_signal_handlers();
-    g_signal_handlers_installed.store(true);
-}
-
-// The fault probes below run before the guest memory exists (renderer start-up self-test): they need the signal handler, which
-// jumps back to the probe before it would look for an access violation handler.
-static void ensure_signal_handlers() {
-    if (!g_signal_handlers_installed.exchange(true))
-        install_signal_handlers();
+    ensure_signal_handlers();
 }
 
 bool probe_host_page_traps(uint8_t *page, size_t page_size, bool &read_trap, bool &write_trap) {

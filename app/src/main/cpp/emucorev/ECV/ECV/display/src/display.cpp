@@ -133,7 +133,7 @@ static void vblank_sync_thread(EmuEnvState &emuenv) {
                     // this is necessary so that the command buffer processing doesn't get starved
                     // with vsync enabled and a screen with a refresh rate of 60Hz or less
                     if (display.vblank_count % 2 == 0)
-                        emuenv.renderer->should_display = true;
+                        emuenv.renderer->request_display();
             }
 
             // maybe we should also use a mutex for this part, but it shouldn't be an issue
@@ -302,9 +302,10 @@ static void vblank_sync_thread(EmuEnvState &emuenv) {
             continue;
         }
 #endif
-        const auto time_ms = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        // steady: a change of the wall clock must not stretch or shorten a vblank
+        const auto time_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         const int64_t interval = 1000000LL / display.refresh_hz;
-        const auto time_left = interval - (time_ms % interval);
+        const auto time_left = interval - (time_us % interval);
 
         // Guest vblank follows the panel: the next tick is the panel vsync on which the 60 Hz accumulator
         // overflows, so a flip made after a tick is always presented on the same refresh cadence.
@@ -542,7 +543,7 @@ void update_prediction(EmuEnvState &emuenv, DisplayFrameInfo &frame) {
         display.next_rendered_frame = frame;
         if (frame.base)
             emuenv.renderer->restore_presentation.fresh_frame();
-        emuenv.renderer->should_display = true;
+        emuenv.renderer->request_display();
     }
 
     for (auto &pred_frame : display.predicted_frames) {
@@ -562,7 +563,7 @@ void update_prediction(EmuEnvState &emuenv, DisplayFrameInfo &frame) {
         display.next_rendered_frame = frame;
         if (frame.base)
             emuenv.renderer->restore_presentation.fresh_frame();
-        emuenv.renderer->should_display = true;
+        emuenv.renderer->request_display();
     }
 
     // let predict_next_image reset the cycle if necessary

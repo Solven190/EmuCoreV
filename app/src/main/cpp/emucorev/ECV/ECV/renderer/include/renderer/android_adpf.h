@@ -11,8 +11,15 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -31,10 +38,18 @@ constexpr int64_t kThreadScanIntervalNs = 5'000'000'000;
 // A refused session is asked for again only after this long, never in a tight loop.
 constexpr int64_t kRetryBackoffNs = 30'000'000'000;
 
-/** Target frame time for a display refresh rate and frame limit; the frame limit wins when set. */
-inline int64_t TargetFrameNs(int refresh_hz, int frame_limit) {
-    const int hz = frame_limit > 0 ? frame_limit : ((refresh_hz > 1 && refresh_hz < 1000) ? refresh_hz : 60);
-    return std::clamp<int64_t>(1'000'000'000LL / hz, kMinTargetNs, kMaxTargetNs);
+/**
+ * Target frame time for a display refresh rate and frame limit; the frame limit wins when set.
+ * [vblanks_per_flip] is what the game waits for around each flip: a 30 fps title that is on time
+ * must not be reported as late, that keeps the clocks at maximum until the device throttles.
+ */
+inline int64_t TargetFrameNs(int refresh_hz, int frame_limit, int vblanks_per_flip = 1) {
+    const int display_hz = (refresh_hz > 1 && refresh_hz < 1000) ? refresh_hz : 60;
+    const int hz = frame_limit > 0 ? frame_limit : display_hz;
+    int64_t target = 1'000'000'000LL / hz;
+    if (vblanks_per_flip > 1)
+        target = std::max<int64_t>(target, 1'000'000'000LL * vblanks_per_flip / display_hz);
+    return std::clamp<int64_t>(target, kMinTargetNs, kMaxTargetNs);
 }
 
 /** Positive, sorted and unique thread ids. */
@@ -73,6 +88,115 @@ inline std::vector<int32_t> BusiestThreads(const std::vector<std::pair<int32_t, 
 }
 
 /**
+ * Finds the busiest threads on a thread of its own: reading /proc for every thread of the process
+ * takes milliseconds, too long for the render thread. Each request compares the CPU ticks with
+ * those of the request before it; the first one after construction or Cancel() only stores them.
+ * The worker starts with the first request and sleeps between requests.
+ */
+class BusyThreadScan {
+public:
+    using Ticks = std::vector<std::pair<int32_t, uint64_t>>;
+
+    /** [read] returns (tid, cpu ticks) pairs, [setup] runs first; both are called on the worker. */
+    explicit BusyThreadScan(std::function<Ticks()> read, std::function<void()> setup = {})
+        : read_(std::move(read))
+        , setup_(std::move(setup)) {}
+    BusyThreadScan(const BusyThreadScan &) = delete;
+    BusyThreadScan &operator=(const BusyThreadScan &) = delete;
+    ~BusyThreadScan() {
+        {
+            const std::lock_guard lock(mutex_);
+            stop_ = true;
+        }
+        wake_.notify_all();
+        if (worker_.joinable())
+            worker_.join();
+    }
+
+    /** Arguments as for BusiestThreads(). Never waits for the scan. */
+    void Request(int32_t exclude, size_t limit, uint64_t min_ticks) {
+        if (!worker_.joinable()) {
+            try {
+                worker_ = std::thread([this] { Run(); });
+            } catch (const std::system_error &) {
+                return; // no scan this time, the session keeps its threads
+            }
+        }
+        {
+            const std::lock_guard lock(mutex_);
+            exclude_ = exclude;
+            limit_ = limit;
+            min_ticks_ = min_ticks;
+            requested_ = true;
+        }
+        wake_.notify_all();
+    }
+
+    /** The threads found since the last call, if a scan has finished. Cheap enough for every frame. */
+    std::optional<std::vector<int32_t>> Take() {
+        if (!ready_.load(std::memory_order_acquire))
+            return std::nullopt;
+        const std::lock_guard lock(mutex_);
+        ready_.store(false, std::memory_order_relaxed);
+        return std::exchange(result_, std::nullopt);
+    }
+
+    /** Forgets the stored ticks and any result, also that of a scan still running. */
+    void Cancel() {
+        const std::lock_guard lock(mutex_);
+        ++generation_;
+        requested_ = false;
+        previous_.reset();
+        result_.reset();
+        ready_.store(false, std::memory_order_relaxed);
+    }
+
+private:
+    void Run() {
+        if (setup_)
+            setup_();
+        std::unique_lock lock(mutex_);
+        while (true) {
+            wake_.wait(lock, [this] { return stop_ || requested_; });
+            if (stop_)
+                return;
+            requested_ = false;
+            const uint64_t generation = generation_;
+            lock.unlock();
+            Ticks now;
+            try {
+                now = read_();
+            } catch (const std::exception &) {
+                now.clear();
+            }
+            lock.lock();
+            if (generation != generation_)
+                continue;
+            if (previous_) {
+                result_ = BusiestThreads(now, *previous_, exclude_, limit_, min_ticks_);
+                ready_.store(true, std::memory_order_release);
+            }
+            previous_ = std::move(now);
+        }
+    }
+
+    const std::function<Ticks()> read_;
+    const std::function<void()> setup_;
+    std::thread worker_; // owner's thread only
+    std::mutex mutex_; // guards everything below; never held while reading /proc
+    std::condition_variable wake_;
+    bool stop_ = false;
+    bool requested_ = false;
+    uint64_t generation_ = 0;
+    int32_t exclude_ = 0;
+    size_t limit_ = 0;
+    uint64_t min_ticks_ = 0;
+    std::optional<Ticks> previous_;
+    std::optional<std::vector<int32_t>> result_;
+    std::atomic<bool> ready_{ false }; // result_ is set
+};
+
+/**
  * Wall-clock time between consecutive frame boundaries. Includes the throttle wait, like
  * EmuCoreX: a frame that keeps up reports its target, a late frame reports more, and the
  * scheduler raises clocks before the guest slows down.
@@ -104,7 +228,7 @@ int64_t MonotonicNs();
  */
 class RenderLoopHint {
 public:
-    RenderLoopHint() = default;
+    RenderLoopHint();
     RenderLoopHint(const RenderLoopHint &) = delete;
     RenderLoopHint &operator=(const RenderLoopHint &) = delete;
     ~RenderLoopHint() { Pause(); }
@@ -122,7 +246,7 @@ private:
     int64_t next_scan_ns_ = 0;
     int64_t retry_after_ns_ = 0;
     std::vector<int32_t> threads_;
-    std::vector<std::pair<int32_t, uint64_t>> last_ticks_;
+    BusyThreadScan scan_;
 };
 
 } // namespace renderer::adpf

@@ -143,6 +143,12 @@ void CallbackOnlyEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, I
         code.MOV(Q8.B16(), Q0.B16());
         ctx.reg_alloc.DefineAsRegister(inst, Q8);
     } else {
+        // AAPCS64 leaves the bits above an 8- or 16-bit result undefined
+        if constexpr (bitsize == 8) {
+            code.UXTB(W0, W0);
+        } else if constexpr (bitsize == 16) {
+            code.UXTH(W0, W0);
+        }
         ctx.reg_alloc.DefineAsRegister(inst, X0);
     }
 }
@@ -164,6 +170,12 @@ void CallbackOnlyEmitExclusiveReadMemory(oaknut::CodeGenerator& code, EmitContex
         code.MOV(Q8.B16(), Q0.B16());
         ctx.reg_alloc.DefineAsRegister(inst, Q8);
     } else {
+        // AAPCS64 leaves the bits above an 8- or 16-bit result undefined
+        if constexpr (bitsize == 8) {
+            code.UXTB(W0, W0);
+        } else if constexpr (bitsize == 16) {
+            code.UXTH(W0, W0);
+        }
         ctx.reg_alloc.DefineAsRegister(inst, X0);
     }
 }
@@ -414,7 +426,7 @@ void InlinePageTableEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
         }
     }();
     const bool ordered = IsOrdered(args[2].GetImmediateAccType());
-    ctx.fpsr.Spill();
+    // FPSR stays live: the access itself does not touch it and the wrapped trampolines preserve it
     ctx.reg_alloc.SpillFlags();
     RegAlloc::Realize(Xaddr, Rvalue);
 
@@ -454,7 +466,7 @@ void InlinePageTableEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
         }
     }();
     const bool ordered = IsOrdered(args[3].GetImmediateAccType());
-    ctx.fpsr.Spill();
+    // FPSR stays live: the access itself does not touch it and the wrapped trampolines preserve it
     ctx.reg_alloc.SpillFlags();
     RegAlloc::Realize(Xaddr, Rvalue);
 
@@ -533,7 +545,7 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
         }
     }();
     const bool ordered = IsOrdered(args[2].GetImmediateAccType());
-    ctx.fpsr.Spill();
+    // FPSR stays live: the access itself does not touch it and the wrapped trampolines preserve it
     ctx.reg_alloc.SpillFlags();
     RegAlloc::Realize(Xaddr, Rvalue);
 
@@ -583,7 +595,7 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
         }
     }();
     const bool ordered = IsOrdered(args[3].GetImmediateAccType());
-    ctx.fpsr.Spill();
+    // FPSR stays live: the access itself does not touch it and the wrapped trampolines preserve it
     ctx.reg_alloc.SpillFlags();
     RegAlloc::Realize(Xaddr, Rvalue);
 

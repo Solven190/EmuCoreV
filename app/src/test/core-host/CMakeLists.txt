@@ -27,10 +27,15 @@ add_executable(core_host_tests
     clib_chk_tests.cpp
     rwlock_policy_tests.cpp
     async_io_tests.cpp
+    storage_pace_tests.cpp
+    versioned_monitor_tests.cpp
     stub_dialog_tests.cpp
     shader_variant_key_tests.cpp
     fetch_lift_tests.cpp "${CORE_ROOT}/shader/src/fetch_lift.cpp"
     compile_gate_tests.cpp
+    compile_stats_tests.cpp
+    pending_merge_tests.cpp
+    priority_lend_tests.cpp
     transfer_fill_tests.cpp
     rtc_text_tests.cpp
     ngs_dsp_tests.cpp
@@ -60,6 +65,9 @@ add_executable(core_host_tests
     profile_overrides_tests.cpp
     title_defaults_tests.cpp
     guest_scheduler_tests.cpp
+    adpf_thread_scan_tests.cpp
+    flip_pace_tests.cpp
+    translator_inputs_tests.cpp
     netctl_model_tests.cpp
     http_protocol_tests.cpp
     ring_reuse_tests.cpp
@@ -78,11 +86,13 @@ target_include_directories(core_host_tests PRIVATE "${ECV_ROOT}/external/glslang
 target_sources(core_host_tests PRIVATE "${ECV_ROOT}/external/pugixml/src/pugixml.cpp")
 target_include_directories(core_host_tests PRIVATE "${ECV_ROOT}/external/pugixml/src" "${CORE_ROOT}/config/include")
 target_include_directories(core_host_tests PRIVATE
+    "${ECV_ROOT}/external/dynarmic/src"
     "${CORE_ROOT}/kernel/include"
     "${CORE_ROOT}/cpu/include"
     "${CORE_ROOT}/ngs/include"
     "${CORE_ROOT}/io/include"
     "${CORE_ROOT}/dialog/include"
+    "${CORE_ROOT}/display/include"
     "${CORE_ROOT}/renderer/include"
     "${CORE_ROOT}/shader/include"
     "${CORE_ROOT}/gxm/include"
@@ -104,6 +114,7 @@ target_include_directories(core_host_tests PRIVATE
     "${CORE_ROOT}/modules/SceVideodec"
     "${CORE_ROOT}/codec/include"
     "${CORE_ROOT}/modules/SceLibKernel")
+target_compile_definitions(core_host_tests PRIVATE ECV_CORE_ROOT="${CORE_ROOT}")
 target_link_libraries(core_host_tests PRIVATE gtest_host)
 target_compile_options(core_host_tests PRIVATE -Wall -Wextra)
 

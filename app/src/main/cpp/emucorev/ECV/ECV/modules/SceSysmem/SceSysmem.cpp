@@ -160,16 +160,22 @@ EXPORT(int, sceKernelFreeMemBlockForVM, SceUID uid) {
         renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryUnmapFlush, true, static_cast<uint32_t>(thread_id));
 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto guard = std::lock_guard<std::mutex>(state->mutex);
+    auto guard = std::unique_lock<std::mutex>(state->mutex);
 
-    assert(uid >= 0);
     const Blocks::const_iterator block = state->vm_blocks.find(uid);
-    assert(block != state->vm_blocks.end());
+    if (block == state->vm_blocks.end())
+        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_BLOCK_ID);
 
-    free(emuenv.mem, block->second->mappedBase.address());
+    const Address base = block->second->mappedBase.address();
+    const uint32_t mapped_size = block->second->mappedSize;
+    free(emuenv.mem, base);
     state->allocated_user -= block->second->size;
-    state->blocks.erase(block);
+    state->blocks.erase(uid);
     state->vm_blocks.erase(block);
+    guard.unlock();
+
+    // the next block at this address may hold other code (the kernel mutex is taken: not under the sysmem mutex)
+    emuenv.kernel.invalidate_jit_cache(base, mapped_size);
 
     return SCE_KERNEL_OK;
 }
@@ -285,20 +291,23 @@ EXPORT(int, sceKernelOpenVMDomain) {
 EXPORT(int, sceKernelSyncVMDomain, SceUID block_uid, Address base, uint32_t size) {
     TRACY_FUNC(sceKernelSyncVMDomain, block_uid, base, size);
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto guard = std::lock_guard<std::mutex>(state->mutex);
+    {
+        const auto guard = std::lock_guard<std::mutex>(state->mutex);
 
-    const auto it = state->vm_blocks.find(block_uid);
-    if (it == state->vm_blocks.end()) {
-        return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_BLOCK_ID);
-    }
+        const auto it = state->vm_blocks.find(block_uid);
+        if (it == state->vm_blocks.end()) {
+            return RET_ERROR(SCE_KERNEL_ERROR_ILLEGAL_BLOCK_ID);
+        }
 
-    const auto block = it->second;
-    const uint32_t block_base_end = block->mappedBase.address() + block->mappedSize;
-    const uint32_t base_end = base + size;
-    if (block->mappedBase.address() > base_end || base > block_base_end) {
-        return RET_ERROR(SCE_KERNEL_ERROR_BLOCK_ERROR);
+        const auto block = it->second;
+        const uint32_t block_base_end = block->mappedBase.address() + block->mappedSize;
+        const uint32_t base_end = base + size;
+        if (block->mappedBase.address() > base_end || base > block_base_end) {
+            return RET_ERROR(SCE_KERNEL_ERROR_BLOCK_ERROR);
+        }
     }
-    invalidate_jit_cache(*emuenv.kernel.get_thread(thread_id)->cpu, base, size);
+    // Every thread has its own translations. The kernel mutex is taken here, so not under the sysmem mutex.
+    emuenv.kernel.invalidate_jit_cache(base, size);
 
     return 0;
 }

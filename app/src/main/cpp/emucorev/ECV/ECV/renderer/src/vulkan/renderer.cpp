@@ -21,6 +21,7 @@
 #endif
 
 #include <cstdio>
+#include <renderer/compile_stats.h>
 #include <renderer/functions.h>
 #include <renderer/types.h>
 #include <renderer/shaders.h>
@@ -1960,6 +1961,9 @@ void VKState::cleanup() {
         return;
     }
 
+    // a cache save still being written reads the driver cache (the render thread is gone: no new one can start)
+    flush_shader_cache_writes();
+
     const auto release_descriptor_sets = [](FrameDescriptor &descriptor) {
         std::vector<vk::DescriptorSet>().swap(descriptor.sets);
         descriptor.descriptors_idx = 0;
@@ -2257,9 +2261,11 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 }
 
 void VKState::swap_window() {
+    COMPILE_FRAME_END();
     const bool presented = screen_renderer.swap_window();
     restore_presentation.presented(restore_presentation_ticket, presented);
     restore_presentation_ticket = {};
+    pipeline_cache.last_present_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), std::memory_order_relaxed);
 
     // Android asked us to give memory back!
     const int trim_level = mem_diag::pending_trim_level.exchange(-1, std::memory_order_relaxed);
@@ -2273,8 +2279,16 @@ void VKState::swap_window() {
     if (!persist_shader_cache)
         return;
 
-    // look once a frame if we need to save the pipeline cache
+    pipeline_cache.merge_pending_scene_caches(false);
+
     const auto time_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    pipeline_cache.watch_foreign_blob(static_cast<uint64_t>(time_s));
+
+    // the last save is still being written: whatever is due stays due
+    if (pipeline_cache.save_in_progress())
+        return;
+
+    // look once a frame if we need to save the pipeline cache
 
     uint64_t save_due = pipeline_cache.next_pipeline_cache_save.load();
     if (static_cast<uint64_t>(time_s) >= save_due) {
@@ -3050,9 +3064,11 @@ void VKState::preclose_action() {
         return;
 
     log_shader_cache_summary("session end");
+    pipeline_cache.merge_pending_scene_caches(true);
     pipeline_cache.save_pipeline_cache();
     pipeline_cache.prewarm_stop();
     flush_shader_cache_writes();
+    COMPILE_STATS_LOG("session end");
 }
 
 BufferTrapping::BufferTrapping(VKState &state)

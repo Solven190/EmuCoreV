@@ -19,12 +19,15 @@
 
 #include <blockingconcurrentqueue.h>
 #include <renderer/compile_gate.h>
+#include <renderer/pending_merge.h>
 #include <renderer/pipeline_prewarm.h>
+#include <renderer/shader_variant.h>
 #include <renderer/vulkan/buffer_store_model.h>
 #include <renderer/vulkan/depth_stencil_model.h>
 #include <renderer/vulkan/pipeline_fast_key.h>
 #include <shader/fetch_lift.h>
 #include <util/containers.h>
+#include <util/fs.h>
 #include <vkutil/vkutil.h>
 
 #include <array>
@@ -58,10 +61,12 @@ struct Hints;
 
 namespace renderer {
 
+struct FragmentProgram;
 struct GxmRecordState;
 struct ProgramSource;
 
 namespace vulkan {
+struct PipelineCacheIdentity;
 struct VKState;
 struct VKContext;
 struct CompileRequest;
@@ -95,7 +100,7 @@ class PipelineCache {
 public:
     // fetch_lift.h: the analysis of a fetching fragment program variant (render thread only), translated on first use. A null slot never
     // lifts; the caller empties the slot when the analysis refuses the program for good.
-    std::shared_ptr<::shader::FetchLiftModule> &fetch_lift_slot(const SceGxmProgram &program, const Sha256Hash &hash, const shader::Hints &hints);
+    std::shared_ptr<::shader::FetchLiftModule> &fetch_lift_slot(const SceGxmProgram &program, const FragmentProgram &fragment_program, const shader::Hints &hints);
     // cull mode of a draw of this variant (a split draw culls the other facing on top of the guest mode)
     static vk::CullModeFlags draw_cull_mode(SceGxmCullMode guest, dsmodel::PassVariant variant);
     // canonical primitive type for pipeline keys when VK_EXT_extended_dynamic_state makes topology dynamic within a topology class
@@ -145,6 +150,10 @@ private:
 
     vk::PipelineCache pipeline_cache;
     std::shared_mutex pipeline_cache_mutex;
+    // a save is queued or being written by the cache writer thread
+    std::atomic<bool> cache_save_running{ false };
+    // writer thread: serialises the driver cache and replaces the file
+    void write_pipeline_cache(const PipelineCacheIdentity &identity, const std::vector<uint64_t> &keys, const fs::path &path);
 
     struct SceneCompilePool {
         std::vector<std::thread> workers;
@@ -160,6 +169,13 @@ private:
         void (*run_job)(PipelineCache *self, void *ctx, size_t job_idx, vk::PipelineCache cache) = nullptr;
         void *job_ctx = nullptr;
     } scene_compile_pool;
+    // The worker caches of the pool and what in them is not merged yet. Held by the render thread from the dispatch of a scene to its
+    // merge; the thread that closes the game takes it for the final merge. Taken before pipeline_cache_mutex.
+    std::mutex scene_caches_mutex;
+    PendingMerge scene_merge;
+    std::atomic<bool> scene_merge_pending{ false };
+    // scene_caches_mutex held. False: the main cache is in use and wait is not set, everything stays pending
+    bool merge_scene_caches(bool wait);
 
     // first index: 0 if color is backed by memory, 1 otherwise
     // second index: 1 if the depth aspect is loaded at scene start, 0 if cleared
@@ -178,7 +194,7 @@ private:
     // each entry is compiled by one thread, the others wait on its gate (never touch it without the gate)
     unordered_map_stable<Sha256Hash, CompileGate<vk::ShaderModule>> shaders;
     unordered_map_stable<uint64_t, vk::Pipeline> pipelines;
-    std::map<Sha256Hash, std::shared_ptr<::shader::FetchLiftModule>> fetch_lift_modules;
+    std::unordered_map<FragmentVariantKey, std::shared_ptr<::shader::FetchLiftModule>, FragmentVariantKey::Hash> fetch_lift_modules;
     // P14: a second, independently seeded 64-bit hash of the same state per pipeline key. Together they make the identity 128 bits wide;
     // a key whose check differs is a collision between two different states and is re-keyed instead of reusing the wrong pipeline.
     std::unordered_map<uint64_t, uint64_t> pipeline_checks;
@@ -289,6 +305,22 @@ public:
     // periodic save: a session that ends with a kill (lab runs, crashes) still leaves the cache of the last 30 s behind
     size_t last_saved_pipeline_count = 0;
     uint64_t last_save_time_s = 0;
+    // The driver's cache for the emulator's own pipelines (blits, texture decoding, video conversion): saved with the game's, or
+    // the first use of each in every session compiles on the render thread. Holds off a merge while the pipeline is made.
+    struct DriverCache {
+        std::shared_lock<std::shared_mutex> lock;
+        vk::PipelineCache handle;
+    };
+    DriverCache driver_cache() {
+        std::shared_lock<std::shared_mutex> lock(pipeline_cache_mutex);
+        return { std::move(lock), pipeline_cache };
+    }
+    // when the last frame was presented (steady clock, ms); nothing is drawn for a while: a loading screen
+    std::atomic<int64_t> last_present_ms{ 0 };
+    // a blob another build wrote is in use and has not proved itself yet (render thread; 0: no such blob)
+    uint64_t foreign_blob_since_s = 0;
+    // once a frame: the marker goes away after enough pipelines were made with that blob
+    void watch_foreign_blob(uint64_t now_s, bool closing = false);
 
     // modified by the surface cache, estimates if it is safe to use async pipeline compilation
     // (i.e that it does not causes permanent graphical issues)
@@ -310,7 +342,12 @@ public:
     void cleanup();
 
     void read_pipeline_cache();
+    // Snapshots what to save and hands it to the cache writer thread (flush_shader_cache_writes waits for it).
     void save_pipeline_cache();
+    // Merges what precompile_scene_pipelines had to leave behind: once a frame without waiting, before the last save with wait.
+    void merge_pending_scene_caches(bool wait);
+    // the previous save is not on disk yet: the periodic save waits for it instead of queueing another one
+    bool save_in_progress() const { return cache_save_running.load(std::memory_order_acquire); }
 
     vk::RenderPass retrieve_render_pass(vk::Format format, bool depth_load, bool stencil_load, bool force_store, bool is_color_transient, bool no_color = false, bool has_raw_attachment = false, vk::Format ds_format = vk::Format::eUndefined);
     // stage bits (buffer_store::Stage) of the pipeline whose shader stores into the guest buffers (always 0 with memory mapping)

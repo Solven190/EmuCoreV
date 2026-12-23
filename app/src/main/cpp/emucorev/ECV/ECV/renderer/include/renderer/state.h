@@ -115,7 +115,8 @@ struct State {
     int last_scene_id = 0;
 
     // on Vulkan, this is actually the number of pipelines compiled
-    uint32_t shaders_count_compiled = 0;
+    // (counted by the compile threads too)
+    std::atomic<uint32_t> shaders_count_compiled{ 0 };
     uint32_t programs_count_pre_compiled = 0;
 
     std::atomic<uint64_t> progress_counter{ 0 };
@@ -133,6 +134,11 @@ struct State {
     const uint64_t identity = next_identity.fetch_add(1, std::memory_order_relaxed);
 
     bool should_display;
+    // From threads other than the render thread: also ends its wait for the next batch.
+    void request_display() {
+        should_display = true;
+        command_buffer_queue.wake();
+    }
     // render thread only: a transfer command was processed and its sync object signal (if any) has not come yet; such a signal means "the transfer is done"
     // and is always sent from GPU completion, whatever the high accuracy option says (scene syncs are the fast ones)
     bool transfer_signal_pending = false;
