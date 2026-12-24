@@ -48,6 +48,17 @@ struct ProtectBlockInfo {
     ProtectCallback callback;
     std::weak_ptr<void> owner;
     bool has_owner = false;
+    // Set: what the emulator itself writes (notify_external_write) is only reported here and the watch goes on. Not set: it is a write like
+    // any other, `callback` gets it and the watch ends.
+    std::function<void()> own_write;
+};
+
+// Pages whose bytes follow only when they are touched (close_pages). Apart from the segments above, which grow together where they
+// overlap and open as a whole: here a touch opens one small piece.
+struct ClosedPages {
+    uint32_t size = 0;
+    ProtectCallback touched;
+    std::weak_ptr<void> owner;
 };
 
 struct ProtectSegmentInfo {
@@ -81,6 +92,7 @@ struct MemState {
     AllocPageTable alloc_table;
     BitmapAllocator allocator;
     ProtectSegmentTrees protect_tree;
+    std::multimap<Address, ClosedPages> closed_pages; // may overlap; under protect_mutex
 
     // Release tracking for caches that trust write traps (a trap cannot see its memory being freed and
     // reallocated): free() stamps the 64 KiB granules of the released region with a new epoch.
@@ -95,6 +107,10 @@ struct MemState {
     std::map<uint64_t, MemExternalMapping, std::greater<>> external_mapping;
     mutable std::mutex external_mapping_mutex;
     mutable std::shared_mutex external_transition_mutex;
+    // Code segments of the loaded modules (first address, one past the last): the game cannot write there, and whoever else does
+    // invalidates the JIT there.
+    std::map<Address, Address> constant_ranges;
+    mutable std::shared_mutex constant_ranges_mutex;
     // 4 KiB guest pages (reference counted) that stay in the linear arena whatever the GPU mapping does, see pin_to_arena.
     mem_pins::ArenaPins arena_pins;
 };

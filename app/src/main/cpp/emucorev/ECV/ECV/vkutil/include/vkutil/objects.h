@@ -23,6 +23,7 @@
 #include <bit>
 #include <deque>
 #include <functional>
+#include <memory>
 
 namespace vkutil {
 
@@ -39,6 +40,8 @@ struct Image {
     uint32_t width;
     uint32_t height;
     vk::Format format;
+    // levels of the image and its view (set before init_image); barriers always cover all of them
+    uint32_t mip_levels = 1;
     ImageLayout layout = ImageLayout::Undefined;
     // tracked synchronisation state (layout, last writer, readers, visibility), see sync_tracker.h
     sync::State sync;
@@ -228,6 +231,7 @@ class DestroyQueue {
 private:
     vk::Device device;
     std::vector<uint64_t> destroy_list;
+    std::vector<std::shared_ptr<Buffer>> released;
 
 public:
     void init(vk::Device device);
@@ -244,7 +248,8 @@ public:
 
     void add_image(Image &image);
     void add_buffer(Buffer &buffer);
-    void add_cmd_buffer(vk::CommandBuffer cmd_buffer, vk::CommandPool cmd_pool);
+    // The GPU does not use it after this frame. It is destroyed once nobody else holds it either.
+    void release(std::shared_ptr<Buffer> &&buffer);
 
     void destroy_objects();
 };

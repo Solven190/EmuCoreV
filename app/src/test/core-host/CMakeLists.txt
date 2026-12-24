@@ -27,15 +27,15 @@ add_executable(core_host_tests
     clib_chk_tests.cpp
     rwlock_policy_tests.cpp
     async_io_tests.cpp
-    storage_pace_tests.cpp
+    storage_pace_tests.cpp import_code_tests.cpp
     versioned_monitor_tests.cpp
     stub_dialog_tests.cpp
     shader_variant_key_tests.cpp
     fetch_lift_tests.cpp "${CORE_ROOT}/shader/src/fetch_lift.cpp"
+    spirv_simplify_tests.cpp "${CORE_ROOT}/shader/src/spirv_simplify.cpp"
     compile_gate_tests.cpp
     compile_stats_tests.cpp
-    pending_merge_tests.cpp
-    priority_lend_tests.cpp
+    priority_lend_tests.cpp fast_cores_tests.cpp
     transfer_fill_tests.cpp
     rtc_text_tests.cpp
     ngs_dsp_tests.cpp
@@ -70,7 +70,7 @@ add_executable(core_host_tests
     translator_inputs_tests.cpp
     netctl_model_tests.cpp
     http_protocol_tests.cpp
-    ring_reuse_tests.cpp
+    ring_reuse_tests.cpp unread_frames_tests.cpp serial_worker_tests.cpp
     default_uniform_reservation_tests.cpp
     vertex_pull_tests.cpp
     pkg_staging_tests.cpp
@@ -95,7 +95,7 @@ target_include_directories(core_host_tests PRIVATE
     "${CORE_ROOT}/display/include"
     "${CORE_ROOT}/renderer/include"
     "${CORE_ROOT}/shader/include"
-    "${CORE_ROOT}/gxm/include"
+    "${CORE_ROOT}/gxm/include" "${CORE_ROOT}/threads/include"
     "${CORE_ROOT}/util/include"
     "${CORE_ROOT}/mem/include"
     "${CORE_ROOT}/rtc/include"
@@ -187,7 +187,7 @@ add_executable(savestate_host_tests EXCLUDE_FROM_ALL
     "${RENDERER_SRC}/command_snapshot.cpp" "${RENDERER_SRC}/finish.cpp"
     "${RENDERER_SRC}/vulkan/context_snapshot.cpp" "${RENDERER_SRC}/vulkan/surface_cache_snapshot.cpp"
     "${RENDERER_SRC}/vulkan/surface_cache_snapshot_codec.cpp" "${CORE_ROOT}/vkutil/src/image_snapshot.cpp"
-    "${CORE_ROOT}/gxm/src/color.cpp" "${CORE_ROOT}/modules/SceGxm/SceGxm.cpp"
+    "${CORE_ROOT}/gxm/src/color.cpp" "${CORE_ROOT}/gxm/src/transfer.cpp" "${CORE_ROOT}/modules/SceGxm/SceGxm.cpp"
     "${CORE_ROOT}/io/src/device.cpp" "${CORE_ROOT}/io/src/file.cpp" "${CORE_ROOT}/io/src/filesystem.cpp"
     "${CORE_ROOT}/io/src/io.cpp" "${CORE_ROOT}/io/src/state_functions.cpp"
     "${CORE_ROOT}/util/src/string_utils.cpp" "${CORE_ROOT}/util/src/fs_utils.cpp")
@@ -225,7 +225,8 @@ target_link_options(render_sync_host_tests PRIVATE -static -Wl,/force:unresolved
 # Buildout host tests: P7 colour format model, P8 visibility, P12 transfers, P15 rasteriser odds (header-only models).
 # Build and run with run-core-host-tests.ps1 -Target buildout_host_tests.
 add_executable(buildout_host_tests EXCLUDE_FROM_ALL
-    colour_format_tests.cpp visibility_model_tests.cpp raster_model_tests.cpp transfer_model_tests.cpp buffer_store_model_tests.cpp pipeline_fast_key_tests.cpp mem_protect_tests.cpp
+    colour_format_tests.cpp visibility_model_tests.cpp raster_model_tests.cpp transfer_model_tests.cpp mip_downscales_tests.cpp buffer_store_model_tests.cpp pipeline_fast_key_tests.cpp mem_protect_tests.cpp guest_forward_tests.cpp
+    ngs_rate_resampler_tests.cpp "${CORE_ROOT}/ngs/src/rate_resampler.cpp" "${CORE_ROOT}/ngs/src/float_resampler.cpp"
     "${CORE_ROOT}/vkutil/src/vkutil.cpp" "${CORE_ROOT}/mem/src/mem.cpp" "${CORE_ROOT}/mem/src/allocator.cpp")
 target_include_directories(buildout_host_tests PRIVATE ${SS_INCLUDES})
 target_compile_definitions(buildout_host_tests PRIVATE ${SS_DEFINES})

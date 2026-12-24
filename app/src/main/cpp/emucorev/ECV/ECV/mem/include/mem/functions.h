@@ -54,7 +54,16 @@ Address alloc(MemState &state, uint32_t size, const char *name, Address start_ad
 Address alloc_aligned(MemState &state, uint32_t size, const char *name, unsigned int alignment, Address start_addr = user_main_memory_start);
 void protect_inner(MemState &state, Address addr, uint32_t size, const MemPerm perm);
 void unprotect_inner(MemState &state, Address addr, uint32_t size);
-bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, std::weak_ptr<void> owner = {});
+bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, std::weak_ptr<void> owner = {},
+    std::function<void()> own_write = {});
+// Closes whole host pages, at most max_closed_size of them, for reads and writes. `touched` comes with the first access, while they are
+// still closed for everybody; then they open again (or to what the segments of add_protect allow).
+constexpr uint32_t max_closed_size = 0x10000;
+void close_pages(MemState &state, Address addr, uint32_t size, ProtectCallback touched, std::weak_ptr<void> owner);
+// Writes into guest pages whatever their protection is, which stays as it is: nobody gets to see half of it. Not on every host, ask before.
+bool can_write_closed_pages();
+void write_closed_pages(MemState &state, Address addr, const uint8_t *src, uint32_t size);
+void read_closed_pages(MemState &state, Address addr, uint8_t *dst, uint32_t size);
 void open_access_parent_protect_segment(MemState &state, Address addr);
 void close_access_parent_protect_segment(MemState &state, Address addr);
 void add_external_mapping(MemState &mem, Address addr, uint32_t size, uint8_t *addr_ptr);
@@ -71,6 +80,10 @@ bool is_protecting(MemState &state, Address addr, MemPerm *perm = nullptr);
 uint64_t release_epoch_now(const MemState &state);
 bool released_since(const MemState &state, Address begin, Address end, uint64_t epoch);
 bool is_valid_addr(const MemState &state, Address addr);
+// Memory that only changes together with an invalidation of the JIT (MemState::constant_ranges)
+void add_constant_range(MemState &state, Address start, uint32_t size);
+void remove_constant_range(MemState &state, Address start);
+bool is_constant(const MemState &state, Address addr);
 bool is_valid_addr_synced(MemState &state, Address addr);
 Address host_to_guest(const MemState &state, const void *host);
 bool is_valid_addr_range(const MemState &state, Address start, Address end);
@@ -87,6 +100,7 @@ bool test_arm64_atomics_on(void *ptr);
 bool probe_host_page_traps(uint8_t *page, size_t page_size, bool &read_trap, bool &write_trap);
 // The GPU wrote [addr, addr + size) of guest RAM directly (zero-copy mapping): the protected segments overlapping it get the write
 // fault a CPU write would have raised (texture/surface write traps), then open. Callers set the surface cache's internal-write flag.
+// Closed pages (close_pages) stay closed.
 void notify_external_write(MemState &state, Address addr, uint32_t size);
 void set_fault_context_provider(std::string (*provider)());
 void memcpy_to_guest(MemState &mem, Address dst, const void *src, uint32_t size);

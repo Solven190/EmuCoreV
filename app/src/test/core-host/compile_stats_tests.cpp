@@ -27,6 +27,11 @@
 
 using namespace renderer;
 
+static std::vector<uint64_t> reported_frames;
+void renderer::log_compile_frame(const CompileStats &, uint64_t blocked_ns) {
+    reported_frames.push_back(blocked_ns);
+}
+
 namespace {
 void spend(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 } // namespace
@@ -36,11 +41,11 @@ TEST(CompileStats, NestedBlockingEventsCountOnceTowardsTheFrame) {
     s.reset();
     {
         const CompileTimer outer(CompileEvent::ScenePrecompile);
-        const CompileTimer inner(CompileEvent::CacheMerge);
+        const CompileTimer inner(CompileEvent::CacheSave);
         spend(12);
     }
     EXPECT_EQ(s[CompileEvent::ScenePrecompile].count.load(), 1u);
-    EXPECT_EQ(s[CompileEvent::CacheMerge].count.load(), 1u);
+    EXPECT_EQ(s[CompileEvent::CacheSave].count.load(), 1u);
     EXPECT_EQ(s.frame_blocked_ns.load(), s[CompileEvent::ScenePrecompile].total_ns.load());
     s.end_frame();
     s.end_frame(); // nothing happened in this one
@@ -88,4 +93,16 @@ TEST(CompileStats, ALazyTimerRecordsOnlyWhenItBegan) {
     COMPILE_TIMER_END(wait);
     COMPILE_TIMER_END(wait);
     EXPECT_EQ(s[CompileEvent::PrewarmWait].count.load(), 1u);
+}
+
+TEST(CompileStatsReport, OnlyFramesThatWaitedLong) {
+    reported_frames.clear();
+    CompileStats s;
+    s.end_frame();
+    s.frame_blocked_ns = CompileStats::report_frame_ns - 1;
+    s.end_frame();
+    EXPECT_TRUE(reported_frames.empty());
+    s.frame_blocked_ns = CompileStats::report_frame_ns;
+    s.end_frame();
+    EXPECT_EQ(reported_frames, std::vector<uint64_t>{ CompileStats::report_frame_ns });
 }

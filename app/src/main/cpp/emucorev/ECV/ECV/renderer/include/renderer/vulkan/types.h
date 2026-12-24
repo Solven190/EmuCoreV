@@ -50,7 +50,6 @@ struct VertexInputDynamicCache {
 struct VKState;
 struct VKRenderTarget;
 
-constexpr int MAX_FRAMES_RENDERING = 3;
 constexpr int NB_TEXTURE_STAGING_BUFFERS = 16;
 
 constexpr bool is_frame_timestamp_in_flight(const uint64_t frame_timestamp, const uint64_t current_frame_timestamp) {
@@ -202,6 +201,13 @@ struct FrameObject {
     vk::CommandPool prerender_pool;
 
     std::vector<vk::Fence> rendered_fences;
+    // One pair for every scene of a frame, whatever it draws into, reused every frame. There are never more of them than a frame has needed:
+    // the driver goes through all command buffers of a pool to reset it, also through those that nobody has recorded.
+    struct SceneCommands {
+        vk::CommandBuffer render, prerender;
+    };
+    std::vector<SceneCommands> scene_cmds;
+    size_t scene_cursor = 0;
     // secondary command buffers of the deferred pass recording (allocated from render_pool, reused every frame)
     std::vector<vk::CommandBuffer> secondary_cmds;
     size_t secondary_cursor = 0;
@@ -682,10 +688,9 @@ struct VKRenderTarget : public renderer::RenderTarget {
     // the current fence we're at
     int fence_idx = 0;
 
-    std::array<std::vector<vk::CommandBuffer>, MAX_FRAMES_RENDERING> cmd_buffers;
-    // command buffers used for the pre-render, can be reset
-    std::array<std::vector<vk::CommandBuffer>, MAX_FRAMES_RENDERING> pre_cmd_buffers;
-    FrameCommandBufferCursor<MAX_FRAMES_RENDERING> command_buffer_cursor;
+    // the scenes of one frame that there are fences for, and those of the frame there have been
+    std::array<std::size_t, MAX_FRAMES_RENDERING> planned_scenes{};
+    FrameCommandBufferCursor<MAX_FRAMES_RENDERING> scene_counter;
 
     VKRenderTarget(VKState &state, const SceGxmRenderTargetParams &params);
     ~VKRenderTarget() override;

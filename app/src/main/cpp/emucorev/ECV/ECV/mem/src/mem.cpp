@@ -56,6 +56,8 @@
 
 constexpr uint32_t STANDARD_PAGE_SIZE = KiB(4);
 constexpr size_t TOTAL_MEM_SIZE = GiB(4);
+// In front of and behind it, see UserConfig::fastmem_has_guards of the JIT
+constexpr size_t MEM_GUARD_SIZE = MiB(16);
 constexpr bool LOG_PROTECT = false;
 #ifdef NDEBUG
 constexpr bool PAGE_NAME_TRACKING = false;
@@ -82,6 +84,38 @@ static std::string get_error_msg() {
 }
 #endif
 
+#ifndef _WIN32
+// The 4 GiB of the guest, aligned to 4 GiB and with MEM_GUARD_SIZE of untouchable memory on both sides: the JIT keeps host pointers into
+// it and lets the memory instructions add the offsets. Null if there is no room.
+static uint8_t *reserve_memory(uintptr_t preferred_base) {
+    constexpr size_t wanted = TOTAL_MEM_SIZE + 2 * MEM_GUARD_SIZE;
+    const auto reserve = [](uintptr_t hint, size_t size) -> uintptr_t {
+        void *const memory = mmap(reinterpret_cast<void *>(hint), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        return memory == MAP_FAILED ? 0 : reinterpret_cast<uintptr_t>(memory);
+    };
+
+    // The address is only a hint, the kernel may choose another one
+    uintptr_t start = reserve(preferred_base - MEM_GUARD_SIZE, wanted);
+    if (start == 0)
+        return nullptr;
+    if ((start + MEM_GUARD_SIZE) % TOTAL_MEM_SIZE != 0) {
+        munmap(reinterpret_cast<void *>(start), wanted);
+        // enough to find an aligned place in it, the rest goes back
+        start = reserve(0, wanted + TOTAL_MEM_SIZE);
+        if (start == 0)
+            return nullptr;
+        const uintptr_t base = (start + MEM_GUARD_SIZE + TOTAL_MEM_SIZE - 1) / TOTAL_MEM_SIZE * TOTAL_MEM_SIZE;
+        const uintptr_t first = base - MEM_GUARD_SIZE, behind = first + wanted, end = start + wanted + TOTAL_MEM_SIZE;
+        if (first != start)
+            munmap(reinterpret_cast<void *>(start), first - start);
+        if (behind != end)
+            munmap(reinterpret_cast<void *>(behind), end - behind);
+        start = first;
+    }
+    return reinterpret_cast<uint8_t *>(start + MEM_GUARD_SIZE);
+}
+#endif
+
 bool init(MemState &state, const bool use_page_table) {
 #ifdef _WIN32
     SYSTEM_INFO system_info = {};
@@ -93,7 +127,8 @@ bool init(MemState &state, const bool use_page_table) {
 
     assert(state.host_page_size >= 4096); // Limit imposed by Unicorn.
 
-    void *preferred_address = reinterpret_cast<void *>(1ULL << 34);
+    constexpr uintptr_t preferred_base = 1ULL << 34;
+    void *preferred_address = reinterpret_cast<void *>(preferred_base);
 
 #ifdef _WIN32
     state.memory = Memory(static_cast<uint8_t *>(VirtualAlloc(preferred_address, TOTAL_MEM_SIZE, MEM_RESERVE, PAGE_NOACCESS)), delete_memory);
@@ -107,18 +142,13 @@ bool init(MemState &state, const bool use_page_table) {
         }
     }
 #else
-    // http://man7.org/linux/man-pages/man2/mmap.2.html
-    const int prot = PROT_NONE;
-    const int flags = MAP_PRIVATE | MAP_ANONYMOUS;
-    const int fd = 0;
-    const off_t offset = 0;
-    // preferred_address is only a hint for mmap, if it can't use it, the kernel will choose itself the address
-    state.memory = Memory(static_cast<uint8_t *>(mmap(preferred_address, TOTAL_MEM_SIZE, prot, flags, fd, offset)), delete_memory);
-    if (state.memory.get() == MAP_FAILED) {
+    state.memory = Memory(reserve_memory(preferred_base), delete_memory);
+    if (!state.memory) {
         LOG_CRITICAL("mmap failed {}", get_error_msg());
         return false;
     }
 #endif
+    state.constant_ranges.clear();
 
     const size_t table_length = TOTAL_MEM_SIZE / STANDARD_PAGE_SIZE;
     state.alloc_table = AllocPageTable(new AllocMemPage[table_length]);
@@ -159,9 +189,25 @@ static void delete_memory(uint8_t *memory) {
         const BOOL ret = VirtualFree(memory, 0, MEM_RELEASE);
         assert(ret);
 #else
-        munmap(memory, TOTAL_MEM_SIZE);
+        munmap(memory - MEM_GUARD_SIZE, TOTAL_MEM_SIZE + 2 * MEM_GUARD_SIZE);
 #endif
     }
+}
+
+void add_constant_range(MemState &state, Address start, uint32_t size) {
+    const std::lock_guard<std::shared_mutex> lock(state.constant_ranges_mutex);
+    state.constant_ranges[start] = start + size;
+}
+
+void remove_constant_range(MemState &state, Address start) {
+    const std::lock_guard<std::shared_mutex> lock(state.constant_ranges_mutex);
+    state.constant_ranges.erase(start);
+}
+
+bool is_constant(const MemState &state, Address addr) {
+    const std::shared_lock<std::shared_mutex> lock(state.constant_ranges_mutex);
+    const auto behind = state.constant_ranges.upper_bound(addr);
+    return behind != state.constant_ranges.begin() && addr < std::prev(behind)->second;
 }
 
 bool is_valid_addr(const MemState &state, Address addr) {
@@ -446,6 +492,81 @@ void protect_inner(MemState &state, Address addr, uint32_t size, const MemPerm p
     apply_host_protect(&addr_ptr[addr], size, perm, state.host_page_size);
 }
 
+// The first closed piece that can reach into a range beginning at addr
+static auto first_closed(MemState &state, const Address addr) {
+    return state.closed_pages.lower_bound(addr >= max_closed_size ? addr - max_closed_size + 1 : 0);
+}
+
+// Sets the protection of a range except where pages are closed
+static void protect_open_pages(MemState &state, Address addr, const uint32_t size, const MemPerm perm) {
+    const uint64_t end = static_cast<uint64_t>(addr) + size;
+    if (!state.closed_pages.empty()) {
+        for (auto it = first_closed(state, addr); it != state.closed_pages.end() && it->first < end; ++it) {
+            const uint64_t closed_end = static_cast<uint64_t>(it->first) + it->second.size;
+            if (closed_end <= addr)
+                continue;
+            if (it->first > addr)
+                protect_inner(state, addr, it->first - addr, perm);
+            if (closed_end >= end)
+                return;
+            addr = static_cast<Address>(closed_end);
+        }
+    }
+    protect_inner(state, addr, static_cast<uint32_t>(end - addr), perm);
+}
+
+void close_pages(MemState &state, const Address addr, const uint32_t size, ProtectCallback touched, std::weak_ptr<void> owner) {
+    assert(size > 0 && size <= max_closed_size && addr % state.host_page_size == 0 && size % state.host_page_size == 0);
+    const std::lock_guard<std::mutex> lock(state.protect_mutex);
+    state.closed_pages.emplace(addr, ClosedPages{ size, std::move(touched), std::move(owner) });
+    protect_inner(state, addr, size, MemPerm::None);
+}
+
+// Under the lock. Opens every closed piece that holds vaddr; false: there is none.
+static bool open_closed_pages(MemState &state, const Address vaddr, const bool write) {
+    if (state.closed_pages.empty())
+        return false;
+    Address begin = vaddr;
+    uint64_t end = vaddr;
+    for (auto it = first_closed(state, vaddr); it != state.closed_pages.end() && it->first <= vaddr;) {
+        if (static_cast<uint64_t>(it->first) + it->second.size <= vaddr) {
+            ++it;
+            continue;
+        }
+        begin = std::min(begin, it->first);
+        end = std::max(end, static_cast<uint64_t>(it->first) + it->second.size);
+        if (!it->second.owner.expired())
+            it->second.touched(vaddr, write);
+        it = state.closed_pages.erase(it);
+    }
+    if (end == vaddr)
+        return false;
+    // what the segments allow there
+    Address open_from = begin;
+    const auto up_to = [&](const uint64_t to, const MemPerm perm) {
+        if (to > open_from) {
+            protect_open_pages(state, open_from, static_cast<uint32_t>(to - open_from), perm);
+            open_from = static_cast<Address>(to);
+        }
+    };
+    // the tree is in reverse order: from the last segment that begins at or before `begin` upwards
+    auto segment = state.protect_tree.lower_bound(begin);
+    if (segment == state.protect_tree.end() && !state.protect_tree.empty())
+        --segment;
+    while (segment != state.protect_tree.end() && segment->first < end) {
+        const uint64_t segment_end = static_cast<uint64_t>(segment->first) + segment->second.size;
+        if (segment_end > open_from) {
+            up_to(std::max<uint64_t>(segment->first, open_from), MemPerm::ReadWrite);
+            up_to(std::min(segment_end, end), segment->second.perm);
+        }
+        if (segment == state.protect_tree.begin())
+            break;
+        --segment;
+    }
+    up_to(end, MemPerm::ReadWrite);
+    return true;
+}
+
 std::string (*g_fault_context_provider)() = nullptr;
 
 void set_fault_context_provider(std::string (*provider)()) {
@@ -544,6 +665,10 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
         return false;
     }
 
+    // a write of pages that somebody watches faults again and is told below
+    if (open_closed_pages(state, vaddr, write))
+        return true;
+
     // HACK: keep going recovery for faults with no covering protect_tree entry
     const auto unhandled_but_valid = [&]() {
         apply_host_protect(reinterpret_cast<uint8_t *>(align_down(fault_addr, state.host_page_size)),
@@ -565,14 +690,20 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
         return true;
     }
 
-    Address previous_beg = it->first;
+    // Two threads touched the same closed page and the other one has opened it. Watchers of writes are not concerned.
+    if (!write && info.perm != MemPerm::None) {
+        const Address page = align_down(vaddr, state.host_page_size);
+        protect_open_pages(state, page, state.host_page_size, info.perm);
+        return true;
+    }
+
     for (auto &block : info.blocks) {
         if (block.has_owner && block.owner.expired())
             continue;
         block.callback(vaddr, write);
     }
 
-    unprotect_inner(state, it->first, info.size);
+    protect_open_pages(state, it->first, info.size, MemPerm::ReadWrite);
     state.protect_tree.erase(it);
 
     return true;
@@ -586,14 +717,24 @@ void notify_external_write(MemState &state, Address addr, uint32_t size) {
     // the tree is ordered by descending address: start at the last segment beginning inside the range and walk down
     auto it = state.protect_tree.lower_bound(static_cast<Address>(end - 1));
     while (it != state.protect_tree.end() && static_cast<uint64_t>(it->first) + it->second.size > addr) {
-        // exactly what a CPU write fault on this segment does (handle_access_violation): every watcher is told, the segment opens
+        // what a CPU write fault on this segment does (handle_access_violation): every watcher is told, the segment opens; but it stays
+        // as it is for those that go on watching
         const Address first = std::max(addr, it->first);
-        for (auto &block : it->second.blocks) {
+        std::erase_if(it->second.blocks, [first](ProtectBlockInfo &block) {
             if (block.has_owner && block.owner.expired())
-                continue;
+                return true;
+            if (block.own_write) {
+                block.own_write();
+                return false;
+            }
             block.callback(first, true);
+            return true;
+        });
+        if (!it->second.blocks.empty()) {
+            ++it;
+            continue;
         }
-        unprotect_inner(state, it->first, it->second.size);
+        protect_open_pages(state, it->first, it->second.size, MemPerm::ReadWrite);
         it = state.protect_tree.erase(it);
     }
 }
@@ -621,7 +762,8 @@ Address host_to_guest(const MemState &state, const void *host) {
     return static_cast<Address>(host_val - memory_base);
 }
 
-bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, std::weak_ptr<void> owner) {
+bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback, std::weak_ptr<void> owner,
+    std::function<void()> own_write) {
 #if ECV_ORACLE
     ecv::oracle::gpu::dbg_stall_once(ecv::oracle::gpu::DBG_STALL_PROTECT_NOLOCK, "add_protect(no lock)");
 #endif
@@ -634,6 +776,7 @@ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPe
     block.callback = callback;
     block.has_owner = !owner.expired();
     block.owner = std::move(owner);
+    block.own_write = std::move(own_write);
 
     protect.blocks.push_back(std::move(block));
 
@@ -687,15 +830,96 @@ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPe
         }
     }
 #endif
-    protect_inner(state, addr, protect.size, protect.perm);
+    protect_open_pages(state, addr, protect.size, protect.perm);
 
     state.protect_tree.emplace(addr, std::move(protect));
     return true;
 }
 
+#ifdef __linux__
+// The kernel writes through this file into private pages of any protection, as a debugger does. -1: it does not here.
+static int own_memory_file() {
+    static const int file = [] {
+        const int fd = open("/proc/self/mem", O_RDWR | O_CLOEXEC);
+        const size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+        void *const page = mmap(nullptr, page_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        constexpr uint32_t value = 0x45435601;
+        const bool works = fd >= 0 && page != MAP_FAILED
+            && pwrite64(fd, &value, sizeof(value), static_cast<off64_t>(reinterpret_cast<uintptr_t>(page))) == sizeof(value)
+            && mprotect(page, page_size, PROT_READ) == 0 && *static_cast<const volatile uint32_t *>(page) == value;
+        if (page != MAP_FAILED)
+            munmap(page, page_size);
+        if (works)
+            return fd;
+        LOG_INFO("Closed guest pages cannot be written here");
+        if (fd >= 0)
+            close(fd);
+        return -1;
+    }();
+    return file;
+}
+#endif
+
+bool can_write_closed_pages() {
+#ifdef __linux__
+    return own_memory_file() >= 0;
+#else
+    return false;
+#endif
+}
+
+void write_closed_pages(MemState &state, Address addr, const uint8_t *src, uint32_t size) {
+    uint8_t *const to = &state.memory[addr];
+    uint32_t done = 0;
+#ifdef __linux__
+    while (done < size) {
+        const ssize_t written = pwrite64(own_memory_file(), src + done, size - done, static_cast<off64_t>(reinterpret_cast<uintptr_t>(to + done)));
+        if (written < 0 && errno == EINTR)
+            continue;
+        if (written <= 0)
+            break;
+        done += static_cast<uint32_t>(written);
+    }
+#endif
+    if (done < size) {
+        LOG_ERROR_ONCE("Closed guest pages at {} could not be written: {}", log_hex(addr), get_error_msg());
+        uint8_t *const first = reinterpret_cast<uint8_t *>(align_down(reinterpret_cast<uintptr_t>(to + done), state.host_page_size));
+        uint8_t *const last = reinterpret_cast<uint8_t *>(align(reinterpret_cast<uintptr_t>(to + size), state.host_page_size));
+        apply_host_protect(first, static_cast<size_t>(last - first), MemPerm::ReadWrite, state.host_page_size);
+        memcpy(to + done, src + done, size - done);
+    }
+}
+
+void read_closed_pages(MemState &state, Address addr, uint8_t *dst, uint32_t size) {
+    const uint8_t *const from = &state.memory[addr];
+    uint32_t done = 0;
+#ifdef __linux__
+    while (done < size) {
+        const ssize_t got = pread64(own_memory_file(), dst + done, size - done, static_cast<off64_t>(reinterpret_cast<uintptr_t>(from + done)));
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0)
+            break;
+        done += static_cast<uint32_t>(got);
+    }
+#endif
+    if (done < size) {
+        LOG_ERROR_ONCE("Closed guest pages at {} could not be read: {}", log_hex(addr), get_error_msg());
+        memset(dst + done, 0, size - done);
+    }
+}
+
 bool is_protecting(MemState &state, Address addr, MemPerm *perm) {
     const std::lock_guard<std::mutex> lock(state.protect_mutex);
     auto ite = state.protect_tree.lower_bound(addr);
+
+    for (auto it = first_closed(state, addr); it != state.closed_pages.end() && it->first <= addr; ++it) {
+        if (addr - it->first < it->second.size) {
+            if (perm)
+                *perm = MemPerm::None;
+            return true;
+        }
+    }
 
     if (ite != state.protect_tree.end() && addr < ite->first + ite->second.size) {
         if (perm)
@@ -804,6 +1028,9 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
     unprotect_inner(mem, mapping.address, mapping.size);
     {
         const std::unique_lock<std::mutex> lock(mem.protect_mutex);
+        std::erase_if(mem.closed_pages, [&](const auto &closed) {
+            return closed.first < static_cast<uint64_t>(mapping.address) + mapping.size && static_cast<uint64_t>(closed.first) + closed.second.size > mapping.address;
+        });
         auto prot_it = mem.protect_tree.lower_bound(mapping.address);
         if (prot_it == mem.protect_tree.end() || prot_it->first + prot_it->second.size <= mapping.address) {
             if (prot_it == mem.protect_tree.begin())
@@ -997,6 +1224,7 @@ void deinit_mem(MemState &state) {
     {
         const std::lock_guard<std::mutex> prot_lock(state.protect_mutex);
         state.protect_tree.clear();
+        state.closed_pages.clear();
     }
 
     state.memory.reset();
@@ -1179,6 +1407,35 @@ static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
     if (open_protected_guest_page(sig, info, context))
         return;
 
+#if ECV_ORACLE && defined(__ANDROID__) && defined(NDEBUG)
+    // measuring builds have no core log: where it was, as offsets into the library for llvm-symbolizer
+    {
+        const auto report = [](const char *what, const uintptr_t address) {
+            Dl_info module{};
+            const bool known = dladdr(reinterpret_cast<void *>(address), &module) != 0 && module.dli_fname;
+            const char *const name = known ? strrchr(module.dli_fname, '/') : nullptr;
+            __android_log_print(ANDROID_LOG_FATAL, "ECVCRASH", "%s 0x%zx %s", what, static_cast<size_t>(known ? address - reinterpret_cast<uintptr_t>(module.dli_fbase) : address),
+                name ? name + 1 : "?");
+        };
+        __android_log_print(ANDROID_LOG_FATAL, "ECVCRASH", "signal %d code %d address %p guest base %p", sig, info->si_code, info->si_addr,
+            g_mem_state_for_crash ? static_cast<const void *>(g_mem_state_for_crash->memory.get()) : nullptr);
+        report("pc", extract_fault_pc(context));
+        report("lr", extract_fault_lr(context));
+        int frames = 0;
+        _Unwind_Backtrace([](struct _Unwind_Context *frame, void *) -> _Unwind_Reason_Code {
+            thread_local int left = 32;
+            if (left-- <= 0)
+                return _URC_END_OF_STACK;
+            const uintptr_t pc = _Unwind_GetIP(frame);
+            Dl_info module{};
+            const bool known = dladdr(reinterpret_cast<void *>(pc), &module) != 0 && module.dli_fname;
+            const char *const name = known ? strrchr(module.dli_fname, '/') : nullptr;
+            __android_log_print(ANDROID_LOG_FATAL, "ECVCRASH", "frame 0x%zx %s", static_cast<size_t>(known ? pc - reinterpret_cast<uintptr_t>(module.dli_fbase) : pc), name ? name + 1 : "?");
+            return _URC_NO_REASON;
+        },
+            &frames);
+    }
+#endif
 #ifndef NDEBUG
     // Genuine crash so record it in our log and flush as users can rarely logcat.
     uintptr_t crash_pc = 0;

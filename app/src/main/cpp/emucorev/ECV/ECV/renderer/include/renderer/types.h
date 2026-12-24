@@ -134,7 +134,8 @@ struct GxmRecordState {
     bool front_line_fill_last_pixel = false;
     bool back_line_fill_last_pixel = false;
 
-    uint8_t _padding[1] = {};
+    // Vulkan: a texture of the draw needs the cast corrections of the fragment shader (SAMPLER_CASTS_SPECIALIZATION_ID)
+    bool sampler_casts = false;
 
     // Do not put any state not used for the Vulkan pipeline creation before vertex_streams
     std::array<GXMStreamInfo, SCE_GXM_MAX_VERTEX_STREAMS> vertex_streams;
@@ -213,9 +214,23 @@ struct ShaderProgram {
     TextureInfo textures_used; // textures_used[i] is true if and only if the i-th texture is used by the shader
 };
 
+// short form of a program hash
+inline uint64_t program_hash_id(const Sha256Hash &hash) {
+    uint64_t id;
+    std::memcpy(&id, hash.data(), sizeof(id));
+    return id;
+}
+
 struct FragmentProgram : ShaderProgram {
     // Locations read by this fragment shader (bits 0..13), computed from vertex_varyings() once.
     uint32_t varying_input_mask = 0xFFFFFFFFu;
+    // Units whose texture format reaches the shader (shader/hint_use.h): the same program has another module per format there.
+    uint32_t format_type_units = 0;
+    uint32_t format_count_units = 0;
+    uint32_t format_range_units = 0;
+    // What the game said at creation: the output register format, and the hash of the vertex GXP it goes with (0: not given)
+    SceGxmOutputRegisterFormat output_format = SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED;
+    uint64_t vertex_gxp_hash = 0;
 };
 
 namespace vulkan {

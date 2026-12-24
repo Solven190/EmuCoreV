@@ -6,8 +6,10 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <optional>
-#include <random>
+#include <span>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -15,8 +17,8 @@
 #include <mcl/stdint.hpp>
 #include <mcl/type_traits/is_instance_of_template.hpp>
 #include <oaknut/oaknut.hpp>
-#include <tsl/robin_set.h>
 
+#include "dynarmic/backend/arm64/guest_registers.h"
 #include "dynarmic/backend/arm64/stack_layout.h"
 #include "dynarmic/ir/cond.h"
 #include "dynarmic/ir/microinstruction.h"
@@ -137,8 +139,43 @@ private:
     std::optional<T> reg;
 };
 
+// The values one place holds: nearly always one, rarely more than a few
+class ValueList final {
+public:
+    bool empty() const { return count == 0; }
+    size_t size() const { return count; }
+    const IR::Inst* const* begin() const { return count <= few.size() ? few.data() : many->data(); }
+    const IR::Inst* const* end() const { return begin() + count; }
+
+    void clear() {
+        count = 0;
+        many.reset();
+    }
+    void push_back(const IR::Inst* value) {
+        if (count < few.size()) {
+            few[count++] = value;
+            return;
+        }
+        if (count == few.size()) {
+            many = std::make_unique<std::vector<const IR::Inst*>>(few.begin(), few.end());
+        }
+        many->push_back(value);
+        count++;
+    }
+    void append(const ValueList& other) {
+        for (const IR::Inst* const value : other) {
+            push_back(value);
+        }
+    }
+
+private:
+    size_t count = 0;
+    std::array<const IR::Inst*, 3> few{};
+    std::unique_ptr<std::vector<const IR::Inst*>> many;  // all of them, once they do not fit into `few`
+};
+
 struct HostLocInfo final {
-    std::vector<const IR::Inst*> values;
+    ValueList values;
     size_t locked = 0;
     bool realized = false;
     size_t uses_this_inst = 0;
@@ -158,8 +195,8 @@ class RegAlloc final {
 public:
     using ArgumentInfo = std::array<Argument, IR::max_arg_count>;
 
-    explicit RegAlloc(oaknut::CodeGenerator& code, FpsrManager& fpsr_manager, std::vector<int> gpr_order, std::vector<int> fpr_order)
-            : code{code}, fpsr_manager{fpsr_manager}, gpr_order{gpr_order}, fpr_order{fpr_order}, rand_gen{std::random_device{}()} {}
+    explicit RegAlloc(oaknut::CodeGenerator& code, FpsrManager& fpsr_manager, std::span<const int> gpr_order, std::span<const int> fpr_order)
+            : code{code}, fpsr_manager{fpsr_manager}, gpr_order{gpr_order}, fpr_order{fpr_order} {}
 
     ArgumentInfo GetArgumentInfo(IR::Inst* inst);
     bool WasValueDefined(IR::Inst* inst) const;
@@ -277,13 +314,60 @@ public:
         }
     }
 
+    // Guest registers (guest_registers.h). The values listed for their host registers are always what the guest register holds now, except for
+    // a result that was put there ahead of the A32SetRegister behind it (SetResultHint).
+    void DefineAsGuestRegister(IR::Inst* inst, size_t guest_reg);
+    void SetGuestRegister(size_t guest_reg, Argument& arg);
+    // The instruction about to be emitted computes what will be the next value of this guest register, and nothing looks at the register before.
+    // may_reuse_operand: its code reads all operands before it writes the result.
+    void SetResultHint(const IR::Inst* inst, int host_reg, bool may_reuse_operand) {
+        hints = {{{inst, host_reg, may_reuse_operand}, {}}};
+    }
+    // The same for the second result of the code about to be emitted
+    void SetSecondResultHint(const IR::Inst* inst, int host_reg) { hints[1] = {inst, host_reg, false}; }
+    void MayNotReuseOperand() { hints[0].may_reuse_operand = false; }
+    // The next operands may be the zero register (their code must not take register 31 for SP)
+    void MayUseZeroRegister(bool allowed) { zero_register_allowed = allowed; }
+
+    // The same for the vectors of the guest. A value listed for a host register is what its lower 32, 64 or all 128 bits hold (LowBits), so
+    // S0, S4.. and D0, D2.. are there as they are.
+    void DefineAsGuestVector(IR::Inst* inst, size_t guest_q);
+    void SetGuestVector(size_t guest_q, Argument& arg);
+    void SetGuestVectorLane(size_t guest_q, size_t lane_bits, size_t lane, Argument& arg);
+    void SetVectorResultHint(const IR::Inst* inst, int host_reg, bool may_reuse_operand) { vector_hints = {{{inst, host_reg, may_reuse_operand}, {}}}; }
+    void SetSecondVectorResultHint(const IR::Inst* inst, int host_reg) { vector_hints[1] = {inst, host_reg, false}; }
+    // Whether nobody looks at the upper half of a vector
+    std::function<bool(const IR::Inst*)> only_lower_half;
+
+    // guest_registers.h. Whoever writes the host register of SP has to make it a pointer again.
+    void SetStackPointerIsPointer() { sp_is_pointer = true; }
+    bool StackPointerIsPointer() const { return sp_is_pointer; }
+    void StackPointerIsRightAgain() { sp_written = false; }
+    void FinishInstruction() {
+        if (std::exchange(sp_written, false) && sp_is_pointer) {
+            EmitMakeStackPointer(code);
+        }
+    }
+
+    // The call may change the registers of the guest
+    void PrepareForGuestStateCall();
+
+    bool IsInFpr(const IR::Value& value) const { return !value.IsImmediate() && ValueLocation(value.GetInst())->kind == HostLoc::Kind::Fpr; }
+
     void PrepareForCall(std::optional<Argument::copyable_reference> arg0 = {}, std::optional<Argument::copyable_reference> arg1 = {}, std::optional<Argument::copyable_reference> arg2 = {}, std::optional<Argument::copyable_reference> arg3 = {});
 
     void DefineAsExisting(IR::Inst* inst, Argument& arg);
+    // Nobody needs the value after the instruction that has got these arguments
+    bool IsLastUse(const Argument& arg);
     void DefineAsRegister(IR::Inst* inst, oaknut::Reg reg);
 
     void ReadWriteFlags(Argument& read, IR::Inst* write);
+    // Everybody who changes the flags of the host comes by here or defines a value in them
     void SpillFlags();
+    // Called before; gets the register that has them if there is one
+    std::function<void(std::optional<oaknut::WReg>)> before_flags_change;
+    // The value is in the flags of the host already. False if they hold another value.
+    bool DefineInFlags(IR::Inst* inst);
     void SpillAll();
 
     template<typename... Ts>
@@ -312,31 +396,58 @@ private:
     template<HostLoc::Kind kind>
     int RealizeReadWriteImpl(const IR::Value& read_value, const IR::Inst* write_value);
 
-    int AllocateRegister(const std::array<HostLocInfo, 32>& regs, const std::vector<int>& order) const;
+    int AllocateRegister(const std::array<HostLocInfo, 32>& regs, std::span<const int> order) const;
+    int AllocateResultGpr(const IR::Inst* value);
+    int AllocateResultFpr(const IR::Inst* value);
+    size_t LowBits(const IR::Inst* value) const;
+    void VacateGuestVector(int index, size_t first_bit);
+    void GuestVectorChanges(int index);
     void SpillGpr(int index);
+    void VacateGuestRegister(int index);
     void SpillFpr(int index);
     int FindFreeSpill() const;
 
     void LoadCopyInto(const IR::Value& value, oaknut::XReg reg);
     void LoadCopyInto(const IR::Value& value, oaknut::QReg reg);
 
+    const HostLocInfo& InfoAt(size_t place) const;
+    std::optional<size_t> PlaceOf(const IR::Inst* value) const;
     std::optional<HostLoc> ValueLocation(const IR::Inst* value) const;
     HostLocInfo& ValueInfo(HostLoc host_loc);
     HostLocInfo& ValueInfo(const IR::Inst* value);
 
     oaknut::CodeGenerator& code;
     FpsrManager& fpsr_manager;
-    std::vector<int> gpr_order;
-    std::vector<int> fpr_order;
+    std::span<const int> gpr_order;
+    std::span<const int> fpr_order;
 
     std::array<HostLocInfo, 32> gprs;
     std::array<HostLocInfo, 32> fprs;
     HostLocInfo flags;
     std::array<HostLocInfo, SpillCount> spills;
+    size_t spills_used = 0;  // those from here on were never used
+    auto SpillsEnd() { return spills.begin() + spills_used; }
+    auto SpillsEnd() const { return spills.begin() + spills_used; }
 
-    mutable std::mt19937 rand_gen;
+    // A guest register that was set to the value of another one and is still the same: its host register, or -1
+    std::array<int, 32> copy_of = [] { std::array<int, 32> none; none.fill(-1); return none; }();
+    // Guest registers that hold a known constant
+    std::array<std::optional<u32>, 32> constant_in;
+    void GuestRegisterChanges(int index);
+    std::array<int, 32> vector_copy_of = [] { std::array<int, 32> none; none.fill(-1); return none; }();
+    void EmitConstant(int host_reg, u64 value);
 
-    tsl::robin_set<const IR::Inst*> defined_insts;
+    bool sp_is_pointer = false, sp_written = false, zero_register_allowed = false;
+
+    struct Hint {
+        const IR::Inst* inst = nullptr;
+        int reg = 0;
+        bool may_reuse_operand = false;
+    };
+    std::array<Hint, 2> hints;
+    std::array<Hint, 2> vector_hints;
+
+    mutable size_t next_victim = 0;
 };
 
 template<typename T>

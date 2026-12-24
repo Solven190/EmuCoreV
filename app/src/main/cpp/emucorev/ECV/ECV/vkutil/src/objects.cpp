@@ -101,7 +101,7 @@ void Image::init_image(vk::ImageUsageFlags usage, vk::ComponentMapping mapping, 
             .width = width,
             .height = height,
             .depth = 1 },
-        .mipLevels = 1,
+        .mipLevels = mip_levels,
         .arrayLayers = 1,
         .samples = vk::SampleCountFlagBits::e1,
         .tiling = vk::ImageTiling::eOptimal,
@@ -128,6 +128,7 @@ void Image::init_image(vk::ImageUsageFlags usage, vk::ComponentMapping mapping, 
         range.aspectMask = vk::ImageAspectFlagBits::eStencil;
     } else {
         range = vkutil::color_subresource_range;
+        range.levelCount = mip_levels;
     }
 
     vk::ImageViewCreateInfo view_info{
@@ -183,12 +184,18 @@ void Image::sync_reset() {
     sync.reset();
 }
 
+// the tracked state is the whole image's
+static vk::ImageSubresourceRange all_levels(const Image &img, vk::ImageSubresourceRange range) {
+    range.levelCount = std::max(range.levelCount, img.mip_levels);
+    return range;
+}
+
 void Image::use(sync::Batch &batch, sync::Stage stage, sync::Access access, vk::ImageLayout vk_layout, const vk::ImageSubresourceRange &range, bool discard) {
-    batch.use_image(sync, image, range, stage, access, vk_layout, discard);
+    batch.use_image(sync, image, all_levels(*this, range), stage, access, vk_layout, discard);
 }
 
 void Image::use_in_place(sync::Batch &batch, sync::Stage stage, sync::Access access, const vk::ImageSubresourceRange &range) {
-    batch.use_image(sync, image, range, stage, access, sync.layout == vk::ImageLayout::eUndefined ? vk::ImageLayout::eGeneral : sync.layout, false);
+    batch.use_image(sync, image, all_levels(*this, range), stage, access, sync.layout == vk::ImageLayout::eUndefined ? vk::ImageLayout::eGeneral : sync.layout, false);
 }
 
 // A barrier may only name aspects the image has: callers pass the combined depth+stencil range, a depth-only or
@@ -221,7 +228,7 @@ static void transition_tracked(Image &img, vk::CommandBuffer buffer, ImageLayout
     // legacy and sync2 share the low 32 bits of both masks
     const sync::Stage stages(static_cast<VkPipelineStageFlags2>(static_cast<VkPipelineStageFlags>(m.stages)));
     const sync::Access access(static_cast<VkAccessFlags2>(static_cast<VkAccessFlags>(m.access)));
-    batch.use_image(img.sync, img.image, range_for_format(img.format, range), stages, access, get_underlying_layout(new_layout), discard);
+    batch.use_image(img.sync, img.image, range_for_format(img.format, all_levels(img, range)), stages, access, get_underlying_layout(new_layout), discard);
     batch.flush(buffer);
     img.layout = new_layout;
 }
@@ -431,9 +438,9 @@ void DestroyQueue::add_buffer(Buffer &buffer) {
     }
 }
 
-void DestroyQueue::add_cmd_buffer(vk::CommandBuffer cmd_buffer, vk::CommandPool cmd_pool) {
-    add(cmd_buffer);
-    destroy_list.push_back(std::bit_cast<uint64_t>(cmd_pool));
+void DestroyQueue::release(std::shared_ptr<Buffer> &&buffer) {
+    if (buffer)
+        released.push_back(std::move(buffer));
 }
 
 #define HANDLE_DESTROY(type)                          \
@@ -444,6 +451,7 @@ void DestroyQueue::add_cmd_buffer(vk::CommandBuffer cmd_buffer, vk::CommandPool 
     }
 
 void DestroyQueue::destroy_objects() {
+    released.clear();
     if (destroy_list.empty())
         return;
 
@@ -467,14 +475,6 @@ void DestroyQueue::destroy_objects() {
             auto buffer = std::bit_cast<vk::Buffer>(el);
             auto allocation = std::bit_cast<vma::Allocation>(destroy_list[idx++]);
             allocator.destroyBuffer(buffer, allocation);
-            break;
-        }
-
-        case vk::ObjectType::eCommandBuffer: {
-            // special case: we must specify the command pool
-            auto cmd_buffer = std::bit_cast<vk::CommandBuffer>(el);
-            auto cmd_pool = std::bit_cast<vk::CommandPool>(destroy_list[idx++]);
-            device.freeCommandBuffers(cmd_pool, cmd_buffer);
             break;
         }
 

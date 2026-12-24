@@ -21,7 +21,7 @@ using namespace oaknut::util;
 
 template<>
 void EmitIR<IR::Opcode::A32ClearExclusive>(oaknut::CodeGenerator& code, EmitContext&, IR::Inst*) {
-    code.STR(WZR, Xstate, offsetof(A32JitState, exclusive_state));
+    code.STR(XZR, Xstate, offsetof(A32JitState, exclusive) + offsetof(VersionedMonitor::Reservation, number));
 }
 
 template<>
@@ -42,6 +42,11 @@ void EmitIR<IR::Opcode::A32ReadMemory32>(oaknut::CodeGenerator& code, EmitContex
 template<>
 void EmitIR<IR::Opcode::A32ReadMemory64>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
     EmitReadMemory<64>(code, ctx, inst);
+}
+
+template<>
+void EmitIR<IR::Opcode::A32ReadMemory128>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+    EmitReadMemory<128>(code, ctx, inst);
 }
 
 template<>
@@ -82,6 +87,11 @@ void EmitIR<IR::Opcode::A32WriteMemory32>(oaknut::CodeGenerator& code, EmitConte
 template<>
 void EmitIR<IR::Opcode::A32WriteMemory64>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
     EmitWriteMemory<64>(code, ctx, inst);
+}
+
+template<>
+void EmitIR<IR::Opcode::A32WriteMemory128>(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst) {
+    EmitWriteMemory<128>(code, ctx, inst);
 }
 
 template<>
