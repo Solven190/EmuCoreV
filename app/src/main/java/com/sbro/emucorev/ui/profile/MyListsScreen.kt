@@ -1,5 +1,8 @@
 package com.sbro.emucorev.ui.profile
 
+import com.sbro.emucorev.core.LocalTvUiEnvironment
+import com.sbro.emucorev.ui.common.tvPassedBy
+import com.sbro.emucorev.ui.common.tvHoldOk
 import androidx.compose.ui.draw.clip
 import com.sbro.emucorev.ui.common.AppAlertDialog
 import com.sbro.emucorev.ui.common.controllerFocus
@@ -56,7 +59,7 @@ import com.sbro.emucorev.ui.theme.style.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.sbro.emucorev.ui.theme.style.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.sbro.emucorev.ui.theme.style.OutlinedButton
 import com.sbro.emucorev.ui.theme.style.Surface
@@ -80,7 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.sbro.emucorev.ui.common.AppDialog as Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sbro.emucorev.R
@@ -180,6 +183,7 @@ fun MyListsScreen(
                                 isSignedIn = uiState.isSignedIn,
                                 accountEmail = uiState.accountEmail,
                                 isBusy = uiState.isCloudBusy,
+                                isRestoring = uiState.isCloudRestoring,
                                 message = uiState.cloudMessage,
                                 onBackup = viewModel::backup,
                                 onRestore = viewModel::restore,
@@ -268,6 +272,7 @@ fun MyListsScreen(
                                 isSignedIn = uiState.isSignedIn,
                                 accountEmail = uiState.accountEmail,
                                 isBusy = uiState.isCloudBusy,
+                                isRestoring = uiState.isCloudRestoring,
                                 message = uiState.cloudMessage,
                                 onBackup = viewModel::backup,
                                 onRestore = viewModel::restore,
@@ -410,6 +415,7 @@ private fun MyListsCloudCard(
     isSignedIn: Boolean,
     accountEmail: String?,
     isBusy: Boolean,
+    isRestoring: Boolean,
     message: String?,
     onBackup: () -> Unit,
     onRestore: () -> Unit,
@@ -478,7 +484,7 @@ private fun MyListsCloudCard(
                         onClick = onBackup,
                         modifier = Modifier.weight(1f)
                     ) {
-                        if (isBusy) {
+                        if (isBusy && !isRestoring) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         } else {
                             Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -492,7 +498,11 @@ private fun MyListsCloudCard(
                         onClick = onRestore,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        if (isBusy && isRestoring) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
                         Spacer(modifier = Modifier.width(7.dp))
                         Text(stringResource(R.string.profile_restore), maxLines = 1)
                     }
@@ -554,7 +564,7 @@ private fun MyListsEmptyState() {
                 modifier = Modifier.fillMaxWidth()
             )
             Text(
-                text = stringResource(R.string.my_lists_empty_body),
+                text = stringResource(if (LocalTvUiEnvironment.current.enabled) R.string.my_lists_empty_body_tv else R.string.my_lists_empty_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -731,7 +741,7 @@ private fun ProfileGridGameCard(
     var showProfileMenu by remember { mutableStateOf(false) }
     var is3dCover by remember(game.catalog.igdbId) { mutableStateOf(false) }
     Surface(
-        modifier = (modifier).controllerFocus(shape = RectangleShape),
+        modifier = (modifier).tvHoldOk { showProfileMenu = true }.controllerFocus(shape = RectangleShape),
         shape = RectangleShape,
         color = if (is3dCover) Color.Transparent else MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -759,6 +769,7 @@ private fun ProfileGridGameCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(4.dp)
+                        .tvPassedBy()
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
@@ -813,7 +824,7 @@ private fun ProfileListGameCard(
     val openClick = rememberDebouncedClick(onClick = onClick)
     var showProfileMenu by remember { mutableStateOf(false) }
     Surface(
-        modifier = (Modifier.fillMaxWidth()).controllerFocus(shape = neonShape(18.dp)),
+        modifier = (Modifier.fillMaxWidth()).tvHoldOk { showProfileMenu = true }.controllerFocus(shape = neonShape(18.dp)),
         shape = neonShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         onClick = openClick
@@ -840,7 +851,7 @@ private fun ProfileListGameCard(
                 compact = false,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = { showProfileMenu = true }) {
+            IconButton(onClick = { showProfileMenu = true }, modifier = Modifier.tvPassedBy()) {
                 Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.catalog_profile_menu))
             }
         }

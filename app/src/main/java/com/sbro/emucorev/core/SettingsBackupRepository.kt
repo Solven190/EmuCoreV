@@ -36,6 +36,7 @@ class SettingsBackupRepository(
                     .putNullable("vitaStorageRootPath", preferences.vitaStorageRootPath)
                     .put("onboardingCompleted", preferences.onboardingCompleted)
                     .put("themeMode", preferences.themeMode.name)
+                    .put("tvInterfaceMode", preferences.tvInterfaceMode.name)
                     .put("appLanguage", preferences.appLanguage.name)
                     .putNullable("skippedUpdateTag", preferences.skippedUpdateTag)
                     .put("showEmulationQuickBar", preferences.showEmulationQuickBar)
@@ -63,6 +64,7 @@ class SettingsBackupRepository(
                             ?.name ?: AppFont.SYSTEM.name
                     )
                     .put("textSizePercent", customizationPreferences.current.textSizePercent)
+                    .put("interfaceScalePercent", customizationPreferences.current.interfaceScalePercent)
                     .put("touchControlVisualStyle", customizationPreferences.current.touchControlVisualStyle.name)
                     .put("touchControlPressEffect", customizationPreferences.current.touchControlPressEffect.name)
                     .put("gameMenuLayoutStyle", customizationPreferences.current.gameMenuLayoutStyle.name)
@@ -110,6 +112,7 @@ class SettingsBackupRepository(
     ): VitaCoreConfig {
         if (applyApp) root.optJSONObject("app")?.let { app ->
             preferences.themeMode = app.optEnum("themeMode", preferences.themeMode)
+            preferences.tvInterfaceMode = app.optEnum("tvInterfaceMode", preferences.tvInterfaceMode)
             preferences.appLanguage = app.optEnum("appLanguage", preferences.appLanguage)
             preferences.applyAppLanguage()
             (app.opt("showEmulationQuickBar") as? Boolean)?.let { preferences.showEmulationQuickBar = it }
@@ -172,6 +175,12 @@ class SettingsBackupRepository(
                 customization.optInt(
                     "textSizePercent",
                     customizationPreferences.current.textSizePercent
+                )
+            )
+            customizationPreferences.setInterfaceScalePercent(
+                customization.optInt(
+                    "interfaceScalePercent",
+                    customizationPreferences.current.interfaceScalePercent
                 )
             )
             customizationPreferences.setTouchControlVisualStyle(

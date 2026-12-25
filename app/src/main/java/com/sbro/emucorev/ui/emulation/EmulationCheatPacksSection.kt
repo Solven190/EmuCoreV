@@ -23,7 +23,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import com.sbro.emucorev.ui.theme.style.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.sbro.emucorev.ui.theme.style.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.sbro.emucorev.ui.theme.style.Surface
 import androidx.compose.material3.Text
@@ -152,7 +152,8 @@ internal fun EmulationCheatPacksSection(
                                     compatibility = cheatVersionCompatibility(target?.version, entry.version),
                                     busy = busy,
                                     onDownload = { onDownload(entry) },
-                                    modifier = Modifier
+                                    modifier = Modifier,
+                                    downloading = state.operation.busy && state.downloadingId == entry.id
                                 )
                                 if (entry.sourceUrl.startsWith("https://")) TextButton(
                                     onClick = { val _ = runCatching { uriHandler.openUri(entry.sourceUrl) } }

@@ -1,5 +1,12 @@
 package com.sbro.emucorev.core.vita
 
+import android.content.res.Configuration
+import com.sbro.emucorev.core.InterfaceScale
+import com.sbro.emucorev.tv.TvPickerActivity
+import androidx.compose.runtime.remember
+import com.sbro.emucorev.core.LocalTvUiEnvironment
+import com.sbro.emucorev.core.TvUiPolicy
+import com.sbro.emucorev.core.TvEntry
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -161,7 +168,8 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
                 if (result != null) {
                     Handler(Looper.getMainLooper()).post { dispatchResult(requestCode, result.value) }
                 } else {
-                    startActivityForResult(contract.createIntent(this@Emulator, input), requestCode, options?.toBundle())
+                    val asked = contract.createIntent(this@Emulator, input)
+                    startActivityForResult(TvPickerActivity.intent(this@Emulator, asked) ?: asked, requestCode, options?.toBundle())
                 }
             }
         }
@@ -222,6 +230,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
                 // Header inspection cannot detect every corrupt payload. A failed
                 // automatic Load gets one normal boot, retaining the original quick file.
                 val fallback = Intent(this, Emulator::class.java).apply {
+                val _ = TvEntry.pass(this@Emulator, this)
                     action = "LAUNCH_${currentGameIdOrIntent()}_${System.currentTimeMillis()}"
                     putExtra(APP_RESTART_PARAMETERS, autoLoadFallbackArguments(
                         intent.getStringArrayExtra(APP_RESTART_PARAMETERS).orEmpty()))
@@ -561,6 +570,20 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
         }
     }
 
+    /** The window as Android describes it, without [InterfaceScale]. */
+    private var windowConfiguration = Configuration()
+
+    override fun attachBaseContext(newBase: Context) {
+        windowConfiguration = Configuration(newBase.resources.configuration)
+        super.attachBaseContext(InterfaceScale.wrap(newBase))
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        windowConfiguration = Configuration(newConfig)
+        InterfaceScale.apply(this, windowConfiguration, InterfaceScale.current)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         Log.i(TAG, "onCreate action=${intent?.action} flags=0x${Integer.toHexString(intent?.flags ?: 0)} " +
             "restored=${savedInstanceState != null}")
@@ -615,7 +638,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
             fun toPolicyMode(m: android.view.Display.Mode) =
                 GameDisplayModePolicy.Mode(m.modeId, m.physicalWidth, m.physicalHeight, m.refreshRate)
             GameDisplayModePolicy.pick(toPolicyMode(current), display.supportedModes.map(::toPolicyMode))?.let { target ->
-                Log.i(TAG, "Display mode ${current.refreshRate} Hz -> ${target.refreshRate} Hz for the game session")
+                Log.i(TAG, "Display mode ${target.refreshRate} Hz asked for the game session, the system says ${current.refreshRate} Hz")
                 window.attributes = window.attributes.apply { preferredDisplayModeId = target.id }
             }
         }
@@ -653,6 +676,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
 
     override fun onResume() {
         super.onResume()
+        InterfaceScale.refresh(this, windowConfiguration)
         inputGateWatchdog.setPaused(false)
         if (rebirthRequested || isFinishing) return
         if (isNativeShellSession && shellLaunchPending.getAndSet(false)) {
@@ -794,6 +818,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
         }
 
         val restartIntent = Intent(this, Emulator::class.java).apply {
+                val _ = TvEntry.pass(this@Emulator, this)
             putExtra(APP_RESTART_PARAMETERS, args.toTypedArray())
         }
         triggerRebirthAfterNativeShutdown(restartIntent)
@@ -873,6 +898,10 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
         // by Android's system document pickers and app-specific directories.
     }
 
+    /** The system's pickers; in the TV interface the app's own file browser. */
+    private fun chooser(picker: Intent, title: Int): Intent =
+        TvPickerActivity.intent(this, picker) ?: Intent.createChooser(picker, getString(title))
+
     fun showFileDialog() {
         val pickerIntent = Intent()
             .setType("*/*")
@@ -880,7 +909,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
             .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
 
         @Suppress("DEPRECATION")
-        startActivityForResult(Intent.createChooser(pickerIntent, getString(R.string.emulator_choose_file)), FILE_DIALOG_CODE)
+        startActivityForResult(chooser(pickerIntent, R.string.emulator_choose_file), FILE_DIALOG_CODE)
     }
 
     fun isStorageManagerEnabled(): Boolean = true
@@ -891,7 +920,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
             .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
 
         @Suppress("DEPRECATION")
-        startActivityForResult(Intent.createChooser(pickerIntent, getString(R.string.emulator_choose_folder)), FOLDER_DIALOG_CODE)
+        startActivityForResult(chooser(pickerIntent, R.string.emulator_choose_folder), FOLDER_DIALOG_CODE)
     }
 
     private var cheatImportHandler: ((Uri) -> Unit)? = null
@@ -907,7 +936,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
 
         @Suppress("DEPRECATION")
         startActivityForResult(
-            Intent.createChooser(pickerIntent, getString(R.string.emulation_cheats_import)),
+            chooser(pickerIntent, R.string.emulation_cheats_import),
             CHEAT_IMPORT_CODE
         )
     }
@@ -1207,7 +1236,8 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
 
     private val guestInstallExecutor by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
 
-    private val recordAudioGate = RecordAudioPermissionGate()
+    private val recordAudioGate = CapturePermissionGate(CapturePermissionGate.MICROPHONE)
+    private val cameraGate = CapturePermissionGate(CapturePermissionGate.CAMERA)
 
     /** Called from the guest thread (sceAudioInOpenPort): cheap, never blocks. */
     @Suppress("unused") // JNI
@@ -1229,7 +1259,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
             androidx.core.app.ActivityCompat.requestPermissions(
                 this,
                 arrayOf(android.Manifest.permission.RECORD_AUDIO),
-                RecordAudioPermissionGate.REQUEST_CODE
+                CapturePermissionGate.MICROPHONE
             )
         }
     }
@@ -1244,16 +1274,21 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
     /**
      * Called from the guest thread when the host camera is needed without the permission. The prompt is
      * issued on the UI thread and the call returns immediately; the answer arrives in
-     * [onRequestPermissionsResult] and is passed on to the core, which asks again only for a new capture.
+     * [onRequestPermissionsResult] and is passed on to the core. The user is asked once per session: the core
+     * asks for every new capture, and gets the answer given before without a prompt.
      */
     @Suppress("unused") // JNI
     fun requestCameraPermission() {
+        if (!cameraGate.shouldRequest(hasCameraPermission())) {
+            notifyCameraPermissionResult(hasCameraPermission())
+            return
+        }
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             androidx.core.app.ActivityCompat.requestPermissions(
                 this,
                 arrayOf(android.Manifest.permission.CAMERA),
-                CAMERA_PERMISSION_REQUEST_CODE
+                CapturePermissionGate.CAMERA
             )
         }
     }
@@ -1270,7 +1305,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
         if (recordAudioGate.shouldReopenCapture(requestCode, granted)) {
             notifyRecordAudioGranted()
         }
-        if (requestCode == CAMERA_PERMISSION_REQUEST_CODE) {
+        if (requestCode == CapturePermissionGate.CAMERA) {
             notifyCameraPermissionResult(granted)
         }
     }
@@ -1398,7 +1433,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
             overlayMenuButtonRevealHandler = null
             overlayPauseMenuOpenHandler = null
             val returnToNative = !isNativeShellSession && returnsToNativeLibrary
-            val homeIntent = if (returnToNative) NativeLibraryMode.intent(this) else Intent(this, MainActivity::class.java).apply {
+            val homeIntent = if (returnToNative) NativeLibraryMode.intent(this) else Intent(this, TvEntry.home(this)).apply {
                 action = Intent.ACTION_MAIN
                 addCategory(Intent.CATEGORY_LAUNCHER)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -1555,6 +1590,8 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
         } finally { rear.event?.recycle() }
     }
 
+    private var tvUiEnabled = false
+
     private fun updatePointerCapture(enabled: Boolean) {
         val decorView = window.decorView
         if (enabled && hasWindowFocus()) {
@@ -1574,7 +1611,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
             }
             decorView.isFocusable = false
             decorView.isFocusableInTouchMode = false
-            decorView.clearFocus()
+            if (!tvUiEnabled || decorView.isFocused) decorView.clearFocus()
         }
     }
 
@@ -1620,6 +1657,7 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
         }
 
         val launchIntent = Intent(this, Emulator::class.java).apply {
+                val _ = TvEntry.pass(this@Emulator, this)
             putExtra(APP_RESTART_PARAMETERS, arrayOf("-r", gameId))
             action = "LAUNCH_$gameId"
         }
@@ -1718,7 +1756,13 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
                 val themeMode by preferences.themeModeFlow.collectAsState(initial = preferences.themeMode)
                 val themePackage = com.sbro.emucorev.ui.theme.rememberAppliedThemePackage(preferences)
                 EmuCoreVTheme(themeMode = themeMode, themePackage = themePackage, enableCrtOverlay = false) {
-                    CompositionLocalProvider(LocalActivityResultRegistryOwner provides composeResultOwner) {
+                    val tvMode by preferences.tvInterfaceModeFlow.collectAsState(initial = preferences.tvInterfaceMode)
+                    val tvUi = remember(tvMode) { TvUiPolicy.resolve(applicationContext, tvMode, TvEntry.of(this@Emulator)) }
+                    androidx.compose.runtime.SideEffect { tvUiEnabled = tvUi.enabled }
+                    CompositionLocalProvider(
+                        LocalActivityResultRegistryOwner provides composeResultOwner,
+                        LocalTvUiEnvironment provides tvUi
+                    ) {
                         EmulationOverlayHost(activity = this@Emulator)
                     }
                 }
@@ -1993,7 +2037,6 @@ open class Emulator : HostActivity(), InputManager.InputDeviceListener {
         const val APP_RESTART_PARAMETERS = "AppStartParameters"
         const val EXTRA_TITLE_ID = "titleId"
         const val EXTRA_GAME_ID = "gameId"
-        const val CAMERA_PERMISSION_REQUEST_CODE = 0x4D1D
         const val FILE_DIALOG_CODE = 545
         const val FOLDER_DIALOG_CODE = 546
         const val CHEAT_IMPORT_CODE = 547

@@ -2,6 +2,18 @@
 
 package com.sbro.emucorev.ui.emulation
 
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import com.sbro.emucorev.ui.common.focusFrame
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import com.sbro.emucorev.ui.settings.touchSettingsShown
+import com.sbro.emucorev.ui.common.tvPane
+import com.sbro.emucorev.ui.common.ProvideGamepadShoulderActions
+import com.sbro.emucorev.ui.common.NameAndChoices
+import com.sbro.emucorev.tv.TvBringIntoView
+import com.sbro.emucorev.core.LocalTvUiEnvironment
+import com.sbro.emucorev.ui.common.tvChosen
+import com.sbro.emucorev.ui.common.tvFocusGroup
 import com.sbro.emucorev.core.GameFrameRateMode
 import com.sbro.emucorev.ui.common.GameFrameRateChips
 import com.sbro.emucorev.ui.common.GameFrameRateMenuState
@@ -67,7 +79,7 @@ import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
+import com.sbro.emucorev.ui.theme.style.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import com.sbro.emucorev.ui.theme.style.FilterChip
 import androidx.compose.material3.Icon
@@ -149,6 +161,9 @@ import com.sbro.emucorev.ui.common.fadingHorizontalScroll
 
 private val BrokenBadgeColor = Color(0xFFE0575B)
 private val LocalMenuScrollInset = compositionLocalOf { 7.dp }
+
+/** The tabs of the game menu with their names, on a TV. */
+private val TV_RAIL_WIDTH = 196.dp
 
 /** Selective frame ownership from X's GameMenuLayoutHost and setting/navigation cards. */
 internal enum class RuntimeMenuSurfaceRole {
@@ -345,6 +360,8 @@ fun EmulationGameMenu(
 ) {
     val scheme = MaterialTheme.colorScheme
     var selectedTab by remember { mutableStateOf(EmulationMenuTab.Game) }
+    val tv = LocalTvUiEnvironment.current.enabled
+    ProvideGamepadShoulderActions(onPrevious = { selectedTab = selectedTab.step(-1) }, onNext = { selectedTab = selectedTab.step(1) })
     val effectiveStyle = if (expandHorizontally) layoutStyle else GameMenuLayoutStyle.COMMAND_CENTER
     val compact = effectiveStyle == GameMenuLayoutStyle.COMPACT
     val content: @Composable (Modifier) -> Unit = { contentModifier ->
@@ -370,8 +387,9 @@ fun EmulationGameMenu(
                 }
             }
             Spacer(Modifier.width(12.dp))
-            MenuVerticalTabs(selectedTab, { selectedTab = it }, iconOnly = true,
-                modifier = Modifier.fillMaxHeight().width(74.dp), onClose = callbacks.onCloseMenu)
+            // From a sofa an icon alone does not tell what a tab holds.
+            MenuVerticalTabs(selectedTab, { selectedTab = it }, iconOnly = !tv, inPanel = false,
+                modifier = Modifier.fillMaxHeight().then(if (tv) Modifier.width(TV_RAIL_WIDTH) else Modifier.width(74.dp)), onClose = callbacks.onCloseMenu)
         }
         return
     }
@@ -440,7 +458,8 @@ private fun MenuScrollableContent(
 ) {
     val saveActionFocus = remember { FocusRequester() }
     val scroll = key(selectedTab) { rememberScrollState() } // every tab starts at its top
-    Column(modifier = modifier.fillMaxSize()) {
+    val scrolling = if (LocalTvUiEnvironment.current.enabled) TvBringIntoView else LocalBringIntoViewSpec.current
+    CompositionLocalProvider(LocalBringIntoViewSpec provides scrolling) { Column(modifier = modifier.fillMaxSize().tvPane(selectedTab)) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -487,7 +506,7 @@ private fun MenuScrollableContent(
             horizontalPadding = horizontalPadding
         )
     }
-    }
+    } }
 }
 
 @Composable
@@ -538,6 +557,10 @@ private fun MenuSelectedContent(
     }
 }
 
+/** The tab beside this one, for the shoulder buttons of a gamepad. */
+private fun EmulationMenuTab.step(by: Int): EmulationMenuTab =
+    EmulationMenuTab.entries.let { it[(ordinal + by + it.size) % it.size] }
+
 private enum class EmulationMenuTab {
     Game,
     SaveStates,
@@ -556,6 +579,12 @@ private fun GameTab(
     config: VitaCoreConfig,
     callbacks: EmulationMenuCallbacks
 ) {
+    MenuTopAction(
+        icon = Icons.AutoMirrored.Rounded.MenuBook,
+        text = stringResource(R.string.guide_open),
+        onClick = callbacks.onOpenGuide,
+        modifier = Modifier.fillMaxWidth()
+    )
     MenuSection(title = stringResource(R.string.stats_title), subtitle = "", badge = null) {
         com.sbro.emucorev.ui.settings.PerformanceStatsSettingsSection(compact = true, showTitle = false, titleId = gameId,
             scrollBleed = LocalMenuScrollInset.current,
@@ -657,7 +686,7 @@ private fun CheatsTab(gameId: String, cheats: VitaCheatSnapshot, callbacks: Emul
 
 @Composable
 private fun ControlsTab(config: VitaCoreConfig, controlsVisible: Boolean, callbacks: EmulationMenuCallbacks) {
-    MenuSection(
+    if (touchSettingsShown()) MenuSection(
         title = stringResource(R.string.emulation_menu_section_touch),
         subtitle = stringResource(R.string.emulation_menu_section_touch_desc),
     ) {
@@ -830,7 +859,9 @@ private fun SaveStatesTab(
     val selected = slotOrder[selectedIndex]
     val slot = saveStates.slots.firstOrNull { it.slot == selected }
     val hasState = slot?.exists == true
-    val busy = saveStates.busy || !saveStates.canInteract
+    // While a state is saved or loaded the buttons keep their look and only the pressed one shows the progress;
+    // the callbacks take no second action meanwhile.
+    val ready = saveStates.canInteract
     val statusText = if (slot?.exists == true && slot.unsupported) {
         stringResource(R.string.savestate_unsupported_version)
     } else if (slot?.exists == true) {
@@ -841,7 +872,7 @@ private fun SaveStatesTab(
 
     Column(modifier = Modifier,
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(modifier = Modifier.fillMaxWidth().clip(neonShape(16.dp)).clickable {
+        Surface(modifier = Modifier.fillMaxWidth().focusFrame(neonShape(16.dp)).clip(neonShape(16.dp)).clickable {
                 // Empty slot: save right away (same path as the Save button). Filled slot: never overwrite or
                 // load implicitly, just move focus to the always-visible action bar.
                 if (!hasState) callbacks.onSaveStateSave(selected)
@@ -859,8 +890,8 @@ private fun SaveStatesTab(
                     color = palette.textPrimary, modifier = Modifier.weight(1f))
                 SaveStateSlotSwitcher(
                     label = if (selected == SaveStateRepository.QUICK_SLOT) saveStateSlotLabel(selected) else selected.toString(),
-                    canGoPrevious = selectedIndex > 0 && !busy,
-                    canGoNext = selectedIndex < slotOrder.lastIndex && !busy,
+                    canGoPrevious = selectedIndex > 0 && ready,
+                    canGoNext = selectedIndex < slotOrder.lastIndex && ready,
                     onPrevious = { callbacks.onSaveStateSlotSelected(slotOrder[selectedIndex - 1]) },
                     onNext = { callbacks.onSaveStateSlotSelected(slotOrder[selectedIndex + 1]) }
                 )
@@ -871,7 +902,7 @@ private fun SaveStatesTab(
                 color = palette.textSecondary, modifier = Modifier.fillMaxWidth())
             }
         }
-        SaveStateAutomationSection(gameId, enabled = !busy)
+        SaveStateAutomationSection(gameId, enabled = ready)
     }
 }
 
@@ -887,7 +918,9 @@ private fun SaveStateActionBar(
     val selected = slotOrder[slotOrder.indexOf(saveStates.selectedSlot).coerceAtLeast(0)]
     val selectedSlot = saveStates.slots.firstOrNull { it.slot == selected }
     val hasState = selectedSlot?.exists == true
-    val busy = saveStates.busy || !saveStates.canInteract
+    // While a state is saved or loaded the buttons keep their look and only the pressed one shows the progress;
+    // the callbacks take no second action meanwhile.
+    val ready = saveStates.canInteract
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -897,7 +930,7 @@ private fun SaveStateActionBar(
         SaveStateActionButton(
             icon = Icons.Rounded.Save,
             contentDescription = stringResource(R.string.emulation_savestate_save_action),
-            enabled = !busy,
+            enabled = ready,
             showProgress = saveStates.busy && saveStates.busySaving,
             onClick = { callbacks.onSaveStateSave(selected) },
             modifier = Modifier.weight(1f).focusRequester(saveActionFocus)
@@ -905,14 +938,14 @@ private fun SaveStateActionBar(
         SaveStateActionButton(
             icon = Icons.Rounded.Restore,
             contentDescription = stringResource(R.string.emulation_savestate_load_action),
-            enabled = hasState && selectedSlot.unsupported != true && !busy,
-            showProgress = saveStates.busy && !saveStates.busySaving,
+            enabled = hasState && selectedSlot.unsupported != true && ready,
+            showProgress = saveStates.busyLoading,
             onClick = { callbacks.onSaveStateLoad(selected) },
             modifier = Modifier.weight(1f)
         )
         if (hasState) {
             SaveStateDeleteButton(
-                enabled = !busy,
+                enabled = ready,
                 onClick = { callbacks.onSaveStateDelete(selected) }
             )
         }
@@ -1527,7 +1560,7 @@ private fun MenuEmptyAchievements() {
 @Composable
 private fun MenuTopActions(paused: Boolean, callbacks: EmulationMenuCallbacks) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().tvFocusGroup(),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         MenuTopAction(
@@ -1587,6 +1620,7 @@ private fun MenuTabs(
     onClose: () -> Unit
 ) {
     val tabs = emulationMenuTabs()
+    val tv = LocalTvUiEnvironment.current.enabled
     val listState = rememberLazyListState()
     LaunchedEffect(selectedTab) {
         val index = tabs.indexOfFirst { it.tab == selectedTab }.coerceAtLeast(0)
@@ -1600,14 +1634,15 @@ private fun MenuTabs(
         }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        FadingLazyRow(state = listState, modifier = Modifier.weight(1f),
+        FadingLazyRow(state = listState, modifier = Modifier.weight(1f).tvFocusGroup(),
             contentPadding = PaddingValues(start = 12.dp, end = if (iconOnly) 8.dp else 12.dp,
                 top = 10.dp, bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             items(tabs, key = { it.tab }) { item ->
                 MenuNavigationItem(item.icon, item.label, selectedTab == item.tab,
-                    iconOnly = iconOnly, rail = false, onClick = { onSelected(item.tab) })
+                    modifier = Modifier.tvChosen(selectedTab == item.tab),
+                    iconOnly = iconOnly && !(tv && selectedTab == item.tab), rail = false, onClick = { onSelected(item.tab) })
             }
             if (!iconOnly) item(key = "close") {
                 MenuNavigationItem(Icons.AutoMirrored.Rounded.ExitToApp, stringResource(R.string.common_close),
@@ -1626,8 +1661,10 @@ private fun MenuVerticalTabs(
     onSelected: (EmulationMenuTab) -> Unit,
     iconOnly: Boolean,
     modifier: Modifier = Modifier,
+    inPanel: Boolean = !iconOnly,
     onClose: () -> Unit
 ) {
+    val tv = LocalTvUiEnvironment.current.enabled
     val scheme = MaterialTheme.colorScheme
     val requester = remember { BringIntoViewRequester() }
     LaunchedEffect(selectedTab) {
@@ -1635,18 +1672,20 @@ private fun MenuVerticalTabs(
         requester.bringIntoView()
     }
     Surface(modifier = modifier,
-        shape = if (iconOnly) neonShape(24.dp) else neonShapeCorners(topStart = 24.dp, bottomStart = 24.dp),
-        color = if (iconOnly) scheme.surface else scheme.surfaceContainerLow,
+        shape = if (!inPanel) neonShape(24.dp) else neonShapeCorners(topStart = 24.dp, bottomStart = 24.dp),
+        color = if (!inPanel) scheme.surface else scheme.surfaceContainerLow,
         border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.48f))) {
-        Box(Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(vertical = 16.dp, horizontal = if (iconOnly) 10.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        // Without the room for a finger around them all the tabs are in view at once on a TV.
+        val touchSize = if (tv) 0.dp else LocalMinimumInteractiveComponentSize.current
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides touchSize) { Box(Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).tvFocusGroup(side = true)
+                .padding(vertical = if (tv) 12.dp else 16.dp, horizontal = if (iconOnly) 10.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (tv) 5.dp else 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 emulationMenuTabs().forEach { item ->
                     val selected = selectedTab == item.tab
                     MenuNavigationItem(item.icon, item.label, selected, iconOnly = iconOnly, rail = iconOnly,
-                        modifier = Modifier.then(if (selected) Modifier.bringIntoViewRequester(requester) else Modifier)
+                        modifier = Modifier.tvChosen(selected).then(if (selected) Modifier.bringIntoViewRequester(requester) else Modifier)
                             .then(if (!iconOnly) Modifier.fillMaxWidth() else Modifier),
                         onClick = { onSelected(item.tab) })
                 }
@@ -1656,7 +1695,7 @@ private fun MenuVerticalTabs(
                     modifier = if (!iconOnly) Modifier.fillMaxWidth() else Modifier, onClick = onClose)
             }
             if (LocalNeonTheme.current) NeonCrtOverlay()
-        }
+        } }
     }
 }
 
@@ -1688,11 +1727,14 @@ private fun MenuNavigationItem(
             destructive -> scheme.error.copy(alpha = 0.12f)
             selected -> scheme.primaryContainer
             else -> scheme.surfaceVariant.copy(alpha = if (rail) 0.32f else 0.26f)
-        }, border = runtimeMenuBorder(role, scheme, selected = selected, destructive = destructive, focused = focused)) {
+        }, border = runtimeMenuBorder(role, scheme, selected = selected, destructive = destructive,
+            // On a TV the surface shows the focus itself.
+            focused = focused && !LocalTvUiEnvironment.current.enabled)) {
         if (rail) Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
             Icon(icon, label, tint = tint, modifier = Modifier.size(22.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale })
         } else Row(modifier = Modifier.padding(horizontal = if (iconOnly) 13.dp else 14.dp,
-            vertical = if (iconOnly) 12.dp else 13.dp),
+            // All the tabs fit the height of a TV, in the languages with tall letters too.
+            vertical = if (iconOnly) 12.dp else if (LocalTvUiEnvironment.current.enabled) 9.dp else 13.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(icon, label, tint = tint, modifier = Modifier.size(21.dp))
             if (!iconOnly) Text(label, style = MaterialTheme.typography.labelLarge,
@@ -1779,6 +1821,7 @@ data class EmulationMenuCallbacks(
     val onQuickSaveState: () -> Unit,
     val onQuickLoadState: () -> Unit,
     val onRearTouchSettings: () -> Unit = {},
+    val onOpenGuide: () -> Unit = {},
     val onCloseMenu: () -> Unit = {}
 )
 
@@ -1788,6 +1831,7 @@ data class SaveStateMenuState(
     val selectedSlot: Int = SaveStateRepository.QUICK_SLOT,
     val busy: Boolean = false,
     val busySaving: Boolean = false,
+    val busyLoading: Boolean = false,
     val canInteract: Boolean = true
 )
 
@@ -1875,7 +1919,7 @@ private fun MenuHeader(
                     overflow = TextOverflow.Ellipsis
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().tvFocusGroup(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -2094,6 +2138,7 @@ private fun MenuFrameRateRow(state: GameFrameRateMenuState, onSelected: (GameFra
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .tvFocusGroup()
                 .horizontalBleed(LocalMenuScrollInset.current)
                 .fadingHorizontalScroll(rememberScrollState())
                 .padding(horizontal = LocalMenuScrollInset.current),
@@ -2140,7 +2185,7 @@ private fun MenuChipRow(
     onSelected: (Int) -> Unit
 ) {
     val palette = emulationMenuPalette()
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    NameAndChoices(10.dp) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
@@ -2149,6 +2194,7 @@ private fun MenuChipRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .tvFocusGroup()
                 .horizontalBleed(LocalMenuScrollInset.current)
                 .fadingHorizontalScroll(rememberScrollState())
                 .padding(horizontal = LocalMenuScrollInset.current),
@@ -2156,6 +2202,7 @@ private fun MenuChipRow(
         ) {
             options.forEach { (value, text) ->
                 FilterChip(
+                    modifier = Modifier.tvChosen(selected == value),
                     colors = com.sbro.emucorev.ui.common.premiumFilterChipColors(),
                     shape = neonChipShape(),
                     selected = selected == value,

@@ -55,7 +55,7 @@ void ThreadState::update_status(ThreadStatus status, std::optional<ThreadStatus>
     if (expected)
         assert(expected.value() == this->status);
 
-    if (status == ThreadStatus::waiting && cpu && cpu.get() == guest_sched_token_cpu())
+    if (status == ThreadStatus::waiting && g_tls_guest_thread == this)
         guest_sched_release_for_block();
 
     // Don't apply the requested wait transition if being removed to not block deletion
@@ -179,7 +179,7 @@ WaitResult ThreadState::wait(WaitTarget target, Deadline deadline, bool callback
     return satisfied ? SCE_KERNEL_OK : SCE_KERNEL_ERROR_WAIT_TIMEOUT;
 }
 
-void ThreadState::wake() {
+void ThreadState::wake(bool recheck) {
 #if ECV_ORACLE
     ecv::oracle::hle::wake(g_tls_guest_thread ? g_tls_guest_thread->id : 0, id);
 #endif
@@ -188,6 +188,8 @@ void ThreadState::wake() {
     {
         const std::lock_guard<std::mutex> lock(mutex);
         wake_pending = true;
+        if (!recheck && status == ThreadStatus::waiting)
+            become_ready();
     }
     wait_cv.notify_all();
 }
@@ -300,6 +302,8 @@ void ThreadState::notify_callbacks() {
     {
         const std::lock_guard<std::mutex> lock(mutex);
         callbacks_pending = true;
+        if (status == ThreadStatus::waiting && (wait_target.type & WAITTYPE_CB_BIT) && !is_processing_callbacks)
+            become_ready();
     }
     wait_cv.notify_all();
 }
@@ -471,22 +475,46 @@ std::shared_ptr<WaitContinuation> ThreadState::begin_wait_continuation(WaitOpera
         restoring_wait_pending.store(false, std::memory_order_release);
         return std::exchange(restoring_wait, {});
     }
-    auto record = std::make_shared<WaitContinuation>();
+    auto record = std::exchange(spare_wait, {});
+    if (!record)
+        record = std::make_shared<WaitContinuation>();
     record->state.frame_sequence = next_continuation_sequence++;
     record->state.operation = operation;
+    record->state.phase = WaitPhase::queued;
     record->state.args = args;
     record->state.timeout_address = timeout ? Ptr<SceUInt32>(timeout, mem).address() : 0;
     record->state.callbacks = callbacks;
-    if (cpu)
-        record->state.context = save_context(*cpu);
+    record->state.infinite = true;
+    record->state.remaining_us = 0;
+    record->state.target = {};
+    record->state.priority = 0;
+    record->state.sequence = 0;
+    record->state.queued = false;
+    record->state.has_result = false;
+    record->state.result = 0;
+    record->state.condition_result = 0;
+    record->state.context = cpu ? save_context(*cpu) : CPUContext{};
     record->deadline = deadline;
     wait_continuations.push_back(record);
     return record;
 }
 
 void ThreadState::end_wait_continuation(const std::shared_ptr<WaitContinuation> &record) {
+    // what the record points at goes after the lock: it may be the last to hold a deleted object
+    std::shared_ptr<void> object, associated_object, restored_node;
+    std::function<void()> detach;
     const std::lock_guard lock(mutex);
     std::erase(wait_continuations, record);
+    // New holders come only from the list above, so a record that is held once stays so.
+    if (record.use_count() != 1)
+        return;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    object.swap(record->object);
+    associated_object.swap(record->associated_object);
+    restored_node.swap(record->restored_node);
+    detach.swap(record->detach_restored_waiter);
+    record->resuming = false;
+    spare_wait = record;
 }
 
 std::shared_ptr<WaitContinuation> ThreadState::current_wait_continuation() {

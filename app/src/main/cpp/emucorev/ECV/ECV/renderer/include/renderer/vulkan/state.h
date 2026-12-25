@@ -23,6 +23,7 @@
 #include <renderer/vulkan/colour_format_model.h>
 #include <renderer/vulkan/depth_stencil_model.h>
 #include <renderer/vulkan/gpu_caps.h>
+#include <renderer/vulkan/memory_stock.h>
 #include <renderer/vulkan/msaa.h>
 #include <renderer/vulkan/overlay_renderer.h>
 #include <renderer/vulkan/decode_cost.h>
@@ -167,6 +168,8 @@ struct VKState : public renderer::State {
     }
 
     vma::Allocator allocator;
+    // the memory blocks the allocator cuts images and buffers out of (create_allocator)
+    MemoryStock<VkDeviceMemory> memory_stock;
 
     uint32_t general_family_index = 0;
     uint32_t transfer_family_index = 0;
@@ -221,6 +224,8 @@ struct VKState : public renderer::State {
     // used with double buffer memory trapping
     BufferTrapping buffer_trapping;
     GuestForward guest_forward;
+    MemState *memory_that_asks = nullptr; // its before_open leads here
+    std::atomic<bool> mirrors_are_cached{ true }; // the memory of the mapped buffers of DoubleBuffer, for the processor
     // modify the behavior of trapping on vertex buffers if there are shader stores
     bool has_shader_store = false;
 
@@ -290,6 +295,7 @@ struct VKState : public renderer::State {
     bool prepare_state_restore_teardown(std::string &error);
     bool reset_frame_runtime_for_restore(std::string &error);
     void flush_surfaces(MemState &mem) override;
+    void fetch_asked_pictures() override;
     // return the matching buffer and offset for the memory location
     std::tuple<vk::Buffer, uint32_t> get_matching_mapping(const Ptr<void> address);
     // return the GPU buffer device address matching this one
@@ -307,6 +313,9 @@ struct VKState : public renderer::State {
 
     void precompile_shader(const ShadersHash &hash) override;
     void preclose_action() override;
+    bool game_paused() override;
+    // Writes the new pipelines when it is time; now: whatever is new. false: the last save is still being written.
+    bool save_pipelines(bool now);
 
     // dumps the resolved device/driver/feature configuration to the log, once, from late_init
     void log_gpu_configuration(const Config &cfg);

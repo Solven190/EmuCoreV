@@ -1,6 +1,9 @@
 package com.sbro.emucorev.ui.profile
 
 import com.sbro.emucorev.ui.common.formatPlayDuration
+import com.sbro.emucorev.core.LocalTvUiEnvironment
+import com.sbro.emucorev.ui.common.tvDialogContent
+import com.sbro.emucorev.ui.common.dialogCutoutPadding
 import com.sbro.emucorev.ui.common.FadingLazyRow
 import com.sbro.emucorev.ui.common.controllerFocus
 import com.sbro.emucorev.ui.common.ProPromoCard
@@ -93,12 +96,12 @@ import com.sbro.emucorev.ui.theme.style.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import com.sbro.emucorev.ui.theme.style.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import com.sbro.emucorev.ui.theme.style.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.sbro.emucorev.ui.theme.style.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import com.sbro.emucorev.ui.theme.style.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import com.sbro.emucorev.ui.theme.style.OutlinedButton
@@ -647,6 +650,7 @@ private fun AuthContent(
     val password = passwordState.text.toString()
     var displayName by rememberSaveable { mutableStateOf("") }
     var createMode by rememberSaveable { mutableStateOf(false) }
+    var withGoogle by rememberSaveable { mutableStateOf(false) }
 
     FadingLazyColumn(
         modifier = modifier,
@@ -730,6 +734,7 @@ private fun AuthContent(
                         shape = neonButtonShape(),
                         enabled = !isLoading,
                         onClick = {
+                            withGoogle = false
                             if (createMode) {
                                 onCreateAccount(email, password, displayName)
                             } else {
@@ -738,7 +743,7 @@ private fun AuthContent(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (isLoading) {
+                        if (isLoading && !withGoogle) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(10.dp))
                         }
@@ -747,10 +752,17 @@ private fun AuthContent(
                     OutlinedButton(
                         shape = neonButtonShape(),
                         enabled = !isLoading,
-                        onClick = onGoogleSignIn,
+                        onClick = {
+                            withGoogle = true
+                            onGoogleSignIn()
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Rounded.AccountCircle, contentDescription = null)
+                        if (isLoading && withGoogle) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp).padding(3.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.AccountCircle, contentDescription = null)
+                        }
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.profile_google_sign_in))
                     }
@@ -1877,7 +1889,7 @@ private fun ProfileFeatureDialog(
             border = profileCardBorder()
         ) {
             Column(
-                modifier = Modifier.fadingVerticalScroll(rememberScrollState()).padding(20.dp),
+                modifier = Modifier.tvDialogContent().fadingVerticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 content = {
                     Row(
@@ -2149,7 +2161,8 @@ private fun ProfileOverview(
                             Spacer(Modifier.width(7.dp))
                             Text(stringResource(R.string.profile_customize_pro), maxLines = 1)
                         }
-                        OutlinedButton(
+                        // A TV has nobody to share with: no messengers, and the list of apps would be empty.
+                        if (!LocalTvUiEnvironment.current.enabled) OutlinedButton(
                             shape = neonButtonShape(),
                             enabled = profile != null,
                             onClick = onShareCard,
@@ -2202,7 +2215,7 @@ private fun DeleteAccountDialog(
                 tonalElevation = 6.dp,
                 border = profileCardBorder(alpha = 0.82f)
             ) {
-                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                Column(modifier = Modifier.tvDialogContent().padding(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -2588,7 +2601,7 @@ private fun ProProfileCustomizationDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = maxDialogHeight)
-                        .fadingVerticalScroll(rememberScrollState())
+                        .tvDialogContent().fadingVerticalScroll(rememberScrollState())
                         .padding(horizontal = 22.dp, vertical = 22.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {

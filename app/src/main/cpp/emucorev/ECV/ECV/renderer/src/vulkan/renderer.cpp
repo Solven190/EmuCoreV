@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <renderer/compile_stats.h>
 #include <renderer/functions.h>
+#include <renderer/shared_memory_read.h>
 #include <renderer/types.h>
 #include <renderer/shaders.h>
 #include <renderer/vulkan/functions.h>
@@ -60,6 +61,7 @@
 #include <algorithm>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <unordered_set>
 
 #include <xxhash.h>
@@ -190,6 +192,41 @@ static uint32_t instance_api_version(const vk::detail::DispatchLoaderDynamic &di
 }
 
 namespace renderer::vulkan {
+// What the allocator calls instead of vkAllocateMemory and vkFreeMemory: ordinary blocks come from the stock. The functions of Vulkan
+// carry no pointer of ours, and there is one device at a time.
+static MemoryStock<VkDeviceMemory> *block_stock = nullptr;
+
+// The kinds the stock can prepare: nothing chained, or only the flags every block of the allocator has
+static std::optional<MemoryKind> stock_kind(const VkMemoryAllocateInfo &info) {
+    MemoryKind kind{ .type = info.memoryTypeIndex, .size = info.allocationSize };
+    if (info.pNext) {
+        const auto &flags = *static_cast<const VkMemoryAllocateFlagsInfo *>(info.pNext);
+        if (flags.sType != VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO || flags.pNext || flags.deviceMask != 0)
+            return std::nullopt;
+        kind.flags = flags.flags;
+    }
+    return kind;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL allocate_block(VkDevice device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *callbacks, VkDeviceMemory *memory) {
+#if ECV_LAB_PROF
+    const ecv::oracle::prof::Timer prof_block_timer(ecv::oracle::prof::C_mem_block_ns);
+    ecv::oracle::prof::count(ecv::oracle::prof::C_mem_block_bytes, info->allocationSize);
+#endif
+    const std::optional<MemoryKind> kind = stock_kind(*info);
+    if (kind && block_stock->pick(*kind, *memory))
+        return VK_SUCCESS;
+    const VkResult result = VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory(device, info, callbacks, memory);
+    if (result == VK_SUCCESS && kind)
+        block_stock->taken(*kind, *memory);
+    return result;
+}
+
+static VKAPI_ATTR void VKAPI_CALL free_block(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks *callbacks) {
+    if (memory != VK_NULL_HANDLE && !block_stock->release(memory))
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory(device, memory, callbacks);
+}
+
 
 #if defined(__ANDROID__) && defined(USE_ADRENO_TOOLS)
 // need to avoid patching bcn per custom driver more than once
@@ -1331,9 +1368,28 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
 
     // Allocate Memory for Images and Buffers
     {
+        const uint64_t block_bytes = memory_block_bytes(config.current_config.resolution_multiplier);
+        block_stock = &memory_stock;
+        memory_stock.start(
+            block_bytes,
+            [device = static_cast<VkDevice>(device)](const MemoryKind &kind, VkDeviceMemory &memory) {
+                const VkMemoryAllocateFlagsInfo flags{ .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = kind.flags };
+                const VkMemoryAllocateInfo info{ .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = kind.flags ? &flags : nullptr,
+                    .allocationSize = kind.size, .memoryTypeIndex = kind.type };
+                return VULKAN_HPP_DEFAULT_DISPATCHER.vkAllocateMemory(device, &info, nullptr, &memory) == VK_SUCCESS;
+            },
+            [device = static_cast<VkDevice>(device)](const VkDeviceMemory &memory) { VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory(device, memory, nullptr); },
+            [] {
+#ifdef __ANDROID__
+                pthread_setname_np(pthread_self(), "ecv-gpu-memory");
+#endif
+            });
+
         vma::VulkanFunctions vulkan_functions{
             .vkGetInstanceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr,
-            .vkGetDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr
+            .vkGetDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr,
+            .vkAllocateMemory = allocate_block,
+            .vkFreeMemory = free_block
         };
 
         vma::AllocatorCreateInfo allocator_info = {
@@ -1342,6 +1398,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             .flags = {},
             .physicalDevice = physical_device,
             .device = device,
+            .preferredLargeHeapBlockSize = block_bytes,
             .pVulkanFunctions = &vulkan_functions,
             .instance = instance,
             .vulkanApiVersion = VK_API_VERSION_1_0,
@@ -2073,6 +2130,10 @@ void VKState::cleanup() {
         }
     }
     guest_forward.forget();
+    if (memory_that_asks) {
+        const std::lock_guard<std::mutex> lock(memory_that_asks->protect_mutex);
+        memory_that_asks->before_open.reset();
+    }
     mapped_memories.clear();
 #ifdef __ANDROID__
     trim_native_buffer_cache(0);
@@ -2106,6 +2167,7 @@ void VKState::cleanup() {
     multithread_command_pool = nullptr;
 
     allocator.destroy();
+    memory_stock.stop();
 
     vkutil::deinit();
 
@@ -2231,8 +2293,14 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             }
 
             // copy surface to staging buffer
-            const vk::DeviceSize texture_data_size = frame.pitch * frame.image_size.y * 4;
-            memcpy(screen_renderer.vita_surface_staging_info.pMappedData, frame.base.get(mem), texture_data_size);
+            const vk::DeviceSize texture_data_size = static_cast<vk::DeviceSize>(frame.pitch) * static_cast<uint32_t>(frame.image_size.y) * 4;
+            vkutil::Buffer &staging = screen_renderer.vita_surface_staging[screen_renderer.swapchain_image_idx];
+            if (staging.size < texture_data_size) {
+                staging.destroy();
+                staging.size = texture_data_size;
+                staging.init_buffer(vk::BufferUsageFlagBits::eTransferSrc, vkutil::vma_mapped_alloc);
+            }
+            memcpy(staging.mapped_data, frame.base.get(mem), texture_data_size);
 
             // copy staging buffer to image
             auto &cmd_buffer = screen_renderer.current_cmd_buffer;
@@ -2245,7 +2313,7 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
                 .imageOffset = { 0, 0, 0 },
                 .imageExtent = { static_cast<uint32_t>(frame.image_size.x), static_cast<uint32_t>(frame.image_size.y), 1 }
             };
-            cmd_buffer.copyBufferToImage(screen_renderer.vita_surface_staging, vita_surface.image, vk::ImageLayout::eTransferDstOptimal, region);
+            cmd_buffer.copyBufferToImage(staging.buffer, vita_surface.image, vk::ImageLayout::eTransferDstOptimal, region);
 
             vita_surface.transition_to(cmd_buffer, vkutil::ImageLayout::SampledImage);
 
@@ -2319,20 +2387,24 @@ void VKState::swap_window() {
         logging::flush();
     }
 
+    save_pipelines(false);
+}
+
+bool VKState::save_pipelines(const bool now) {
     if (!persist_shader_cache)
-        return;
+        return true;
 
     const auto time_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     pipeline_cache.watch_foreign_blob(static_cast<uint64_t>(time_s));
 
     // the last save is still being written: whatever is due stays due
     if (pipeline_cache.save_in_progress())
-        return;
+        return false;
 
     // look once a frame if we need to save the pipeline cache
 
     uint64_t save_due = pipeline_cache.next_pipeline_cache_save.load();
-    if (static_cast<uint64_t>(time_s) >= save_due) {
+    if (static_cast<uint64_t>(time_s) >= save_due || (now && save_due != std::numeric_limits<uint64_t>::max())) {
         pipeline_cache.save_pipeline_cache();
 
         // a worker that compiled a pipeline during the save has set a later deadline: it stays
@@ -2344,6 +2416,12 @@ void VKState::swap_window() {
     } else if (pipeline_cache.last_save_time_s == 0) {
         pipeline_cache.last_save_time_s = time_s;
     }
+    return true;
+}
+
+bool VKState::game_paused() {
+    // a game in the background may be swiped away or killed without another word: what it has compiled is on the disk before that
+    return shaders_path.empty() || save_pipelines(true);
 }
 
 std::vector<uint32_t> VKState::dump_frame(DisplayState &display, uint32_t &width, uint32_t &height) {
@@ -2355,7 +2433,22 @@ std::vector<uint32_t> VKState::dump_frame(DisplayState &display, uint32_t &width
 
     width = static_cast<uint32_t>(frame.image_size.x * res_multiplier);
     height = static_cast<uint32_t>(frame.image_size.y * res_multiplier);
-    return surface_cache.dump_frame(frame.base, width, height, frame.pitch);
+    std::vector<uint32_t> picture = surface_cache.dump_frame(frame.base, width, height, frame.pitch);
+    if (!picture.empty() || !frame.base || !mem || frame.image_size.x <= 0 || frame.image_size.y <= 0 || frame.pitch < static_cast<uint32_t>(frame.image_size.x))
+        return picture;
+
+    // The GPU did not draw this frame (a film, a menu the processor fills): the screen shows guest memory then, and so does the picture.
+    width = static_cast<uint32_t>(frame.image_size.x);
+    height = static_cast<uint32_t>(frame.image_size.y);
+    const Address base = frame.base.address();
+    const uint64_t bytes = static_cast<uint64_t>(frame.pitch) * height * sizeof(uint32_t);
+    if (bytes > UINT32_MAX - base || !is_valid_addr_range(*mem, base, base + static_cast<uint32_t>(bytes)))
+        return picture;
+    picture.resize(static_cast<size_t>(width) * height);
+    const uint8_t *const lines = frame.base.cast<const uint8_t>().get(*mem);
+    for (uint32_t y = 0; y < height; y++)
+        memcpy(&picture[static_cast<size_t>(y) * width], lines + static_cast<size_t>(y) * frame.pitch * sizeof(uint32_t), width * sizeof(uint32_t));
+    return picture;
 }
 
 uint32_t VKState::get_features_mask() {
@@ -2640,15 +2733,55 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
             guest_forward.start({
                 .page_size = mem.host_page_size,
                 .close = [&mem](Address begin, uint32_t closed_size, ProtectCallback touched, std::weak_ptr<void> owner) {
+#if ECV_LAB_PROF
+                    const ecv::oracle::prof::Timer prof_close_timer(ecv::oracle::prof::C_forward_close_ns);
+                    ecv::oracle::prof::count(ecv::oracle::prof::C_forward_closes);
+#endif
                     close_pages(mem, begin, closed_size, std::move(touched), std::move(owner));
                 },
                 .tell = [&mem](Address begin, uint32_t drawn_size) {
+#if ECV_LAB_PROF
+                    const ecv::oracle::prof::Timer prof_tell_timer(ecv::oracle::prof::C_forward_tell_ns);
+#endif
                     surface_sync_internal_write = true;
                     notify_external_write(mem, begin, drawn_size);
                     surface_sync_internal_write = false;
                 },
-                .write = [&mem](Address to, const uint8_t *from, uint32_t bytes) { write_closed_pages(mem, to, from, bytes); },
+                .write = [this, &mem](Address to, const uint8_t *from, uint32_t bytes) {
+#if ECV_LAB_PROF
+                    const ecv::oracle::prof::Timer prof_write_timer(ecv::oracle::prof::C_forward_write_ns);
+                    ecv::oracle::prof::count(ecv::oracle::prof::C_forward_write_bytes, bytes);
+                    ecv::oracle::prof::count(ecv::oracle::prof::C_forward_writes);
+#endif
+                    if (mirrors_are_cached.load(std::memory_order_relaxed)) {
+                        write_closed_pages(mem, to, from, bytes);
+                    } else {
+                        // the kernel would read the mirror 8 bytes at a time, each of them from the RAM
+                        for_shared_pieces(from, bytes, [&](const size_t at, const uint8_t *piece, const size_t size) {
+                            write_closed_pages(mem, to + static_cast<uint32_t>(at), piece, static_cast<uint32_t>(size));
+                        });
+                    }
+                },
                 .read = [&mem](Address from, uint8_t *to, uint32_t bytes) { read_closed_pages(mem, from, to, bytes); },
+            });
+            memory_that_asks = &mem;
+            const std::lock_guard<std::mutex> lock(mem.protect_mutex);
+            mem.before_open = std::make_shared<const std::function<bool(Address, bool)>>([this](const Address address, const bool may_wait) {
+                if (!may_wait)
+                    return guest_forward.missing_at(address).empty();
+                const auto ask = [this](const std::vector<Address> &pictures) {
+                    surface_cache.ask_for(pictures);
+                    command_buffer_queue.wake();
+                };
+                // The threads that bring it cannot wait for it. They look at such a page only by accident: the picture comes right after.
+                if (brings_pictures) {
+                    ask(guest_forward.missing_at(address));
+                    return false;
+                }
+                const bool there = guest_forward.fetch(address, std::chrono::milliseconds(500), ask);
+                if (!there)
+                    LOG_ERROR_ONCE("The picture at {} did not come from the GPU in time", log_hex(address));
+                return there;
             });
         }
         vkutil::Buffer buffer(size + KiB(4));
@@ -2661,6 +2794,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
             .preferredFlags = vk::MemoryPropertyFlagBits::eHostCached,
         };
         buffer.init_buffer(double_buffer_flags, double_buffer_alloc);
+        mirrors_are_cached.store(buffer.is_cached, std::memory_order_relaxed);
 
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = buffer.buffer
@@ -2745,6 +2879,11 @@ void VKState::flush_surfaces(MemState &mem) {
     surface_cache.flush_all_surfaces(mem);
 }
 
+void VKState::fetch_asked_pictures() {
+    brings_pictures = true;
+    surface_cache.fetch_asked_pictures();
+}
+
 void VKState::wait_device_idle() {
     const std::lock_guard<std::mutex> lock(present_queue_mutex);
     device.waitIdle();
@@ -2779,6 +2918,9 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
         LOG_CRITICAL("Could not find mapped memory to erase");
         return;
     }
+
+    // the guest keeps what the GPU has drawn there
+    surface_cache.bring_back(address.address(), static_cast<uint64_t>(address.address()) + ite->second.size, false);
 
     // we need to wait in case the buffer is being used
     try {
@@ -2914,7 +3056,7 @@ uint64_t VKState::copy_mirrors_to_guest(const MemState &mem, const Address first
                 if (it == mapped_memories.end() || !std::holds_alternative<vkutil::Buffer>(it->second.buffer_impl))
                     return;
                 const uint8_t *src = static_cast<const uint8_t *>(std::get<vkutil::Buffer>(it->second.buffer_impl).mapped_data) + (part - span.start);
-                std::memcpy(Ptr<uint8_t>(static_cast<Address>(part)).get(mem), src, bytes);
+                copy_from_shared(Ptr<uint8_t>(static_cast<Address>(part)).get(mem), src, bytes);
                 copied += bytes;
             });
     };

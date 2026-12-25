@@ -1,5 +1,9 @@
 package com.sbro.emucorev
 
+import android.content.Context
+import com.sbro.emucorev.core.InterfaceScale
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import android.annotation.SuppressLint
 import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
@@ -10,14 +14,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import com.sbro.emucorev.ui.theme.style.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.sbro.emucorev.core.KeyboardMouseManager
+import com.sbro.emucorev.core.LocalTvUiEnvironment
+import com.sbro.emucorev.core.TvUiPolicy
+import com.sbro.emucorev.tv.TvSupport
+import com.sbro.emucorev.ui.common.ShoulderButtons
 import com.sbro.emucorev.data.AppPreferences
 import com.sbro.emucorev.data.CustomizationPreferences
 import com.sbro.emucorev.core.review.AndroidInAppReviewAttemptStore
@@ -37,10 +48,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
+    /** Whether a TV launcher opened the app; see [TvActivity]. */
+    protected open val launchedFromTv: Boolean = false
+    private var tvUiEnabled = false
+    /** The window as Android describes it, without [InterfaceScale]. */
+    private var windowConfiguration = Configuration()
     private lateinit var customizationPreferences: CustomizationPreferences
     private lateinit var inAppReviewCoordinator: InAppReviewCoordinator
     private var reviewPromptJob: Job? = null
+
+    override fun attachBaseContext(newBase: Context) {
+        windowConfiguration = Configuration(newBase.resources.configuration)
+        super.attachBaseContext(InterfaceScale.wrap(newBase))
+    }
 
     @SuppressLint("UseKtx")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -57,6 +78,11 @@ class MainActivity : ComponentActivity() {
             client = GooglePlayInAppReviewClient(this)
         )
         enterImmersiveMode()
+        lifecycleScope.launch {
+            customizationPreferences.settings.map { it.interfaceScalePercent }.distinctUntilChanged().collect { percent ->
+                InterfaceScale.apply(this@MainActivity, windowConfiguration, percent / 100f)
+            }
+        }
         window.setBackgroundDrawable(ColorDrawable(resolveWindowBackground(preferences.themeMode)))
         lifecycleScope.launch {
             com.sbro.emucorev.core.AgeSignalsController.publishStored(preferences)
@@ -78,6 +104,12 @@ class MainActivity : ComponentActivity() {
             val tryOnPackage = rememberInstalledThemePackage(tryOnPackageId)
             val themePackage = tryOnPackage ?: savedThemePackage
             val effectiveThemeMode = if (tryOnPackage != null) ThemeMode.PACKAGE else themeMode
+            val tvInterfaceMode by preferences.tvInterfaceModeFlow.collectAsState(initial = preferences.tvInterfaceMode)
+            val tvUiEnvironment = remember(tvInterfaceMode) {
+                TvUiPolicy.resolve(applicationContext, tvInterfaceMode, launchedFromTv)
+            }
+            SideEffect { tvUiEnabled = tvUiEnvironment.enabled }
+            CompositionLocalProvider(LocalTvUiEnvironment provides tvUiEnvironment) {
             EmuCoreVTheme(
                 themeMode = effectiveThemeMode,
                 customization = customization,
@@ -91,12 +123,19 @@ class MainActivity : ComponentActivity() {
                 ) {
                     // System back takes the same path (and pop animation) as the in-app back buttons.
                     com.sbro.emucorev.navigation.UniformInAppBack(this@MainActivity) {
-                        AppNavigation()
+                        TvSupport { AppNavigation() }
                     }
                 }
             }
+            }
         }
         window.decorView.post(::enterImmersiveMode)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        windowConfiguration = Configuration(newConfig)
+        InterfaceScale.apply(this, windowConfiguration, InterfaceScale.current)
     }
 
     override fun onDestroy() {
@@ -148,7 +187,9 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        return KeyboardMouseManager.handleKeyBindingCapture(event) || super.dispatchKeyEvent(event)
+        return KeyboardMouseManager.handleKeyBindingCapture(event) ||
+            tvUiEnabled && ShoulderButtons.handle(event) ||
+            super.dispatchKeyEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {

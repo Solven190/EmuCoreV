@@ -228,7 +228,9 @@ bool process_batch_until_wait(renderer::State &state, const FeatureState &featur
 bool process_batches(renderer::State &state, const FeatureState &features, MemState &mem, Config &config, int64_t max_wait_ms) {
     auto max_time = duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count() + max_wait_ms;
 
+    state.fetch_asked_pictures();
     while (!state.should_display) {
+        state.fetch_asked_pictures();
         if (state.shell_suspended.load(std::memory_order_relaxed))
             return false;
         if (state.render_abort.load(std::memory_order_relaxed))
@@ -376,6 +378,7 @@ static void render_loop_body(renderer::State &state, DisplayState &display, GxmS
     }
     auto next_presentation = std::chrono::steady_clock::now();
     int previous_frame_limit = 0;
+    bool pause_seen = false;
     // ADPF hint session for the render thread and the busiest guest threads; closed while paused.
     adpf::RenderLoopHint performance_hint;
 #if ECV_ORACLE
@@ -407,6 +410,7 @@ static void render_loop_body(renderer::State &state, DisplayState &display, GxmS
 
         // between batches, with the backend context current
         state.service_render_thread_task();
+        pause_seen = state.paused.load(std::memory_order_relaxed) && (pause_seen || state.game_paused());
 #if ECV_ORACLE
         ecv::oracle::fcap::poll();
 #endif

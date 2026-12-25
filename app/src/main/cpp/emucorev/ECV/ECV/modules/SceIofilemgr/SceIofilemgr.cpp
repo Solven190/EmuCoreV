@@ -33,6 +33,10 @@
 #include <thread>
 
 #include <util/tracy.h>
+
+#if ECV_ORACLE && defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
 TRACY_MODULE_NAME(SceIofilemgr);
 
 // Async I/O is executed synchronously when it is submitted; the result is parked per fd until the guest
@@ -40,16 +44,19 @@ TRACY_MODULE_NAME(SceIofilemgr);
 // functions or sceIoComplete (only sceIoCancel, "per file descriptor"), so the shapes below follow the
 // synchronous counterparts: submit returns 0, the operation result is delivered through sceIoComplete.
 static int io_sync_fd(IOState &io, const SceUID fd) {
-    std::lock_guard<std::mutex> lock(io.file_mutex);
+    std::unique_lock<std::mutex> lock(io.file_mutex);
     const auto file = io.std_files.find(fd);
     if (file != io.std_files.end()) {
-        if (FILE *fp = file->second.get_file_pointer())
+        const auto stream = file->second.get_stream();
+        lock.unlock();
+        const std::lock_guard<std::mutex> use(stream->use);
+        if (FILE *fp = stream->get())
             fflush(fp);
         return 0;
     }
     if (io.tty_files.find(fd) != io.tty_files.end())
         return 0;
-    return SCE_ERROR_ERRNO_EBADFD;
+    return SCE_ERROR_ERRNO_EBADF;
 }
 
 EXPORT(int, _sceIoChstat) {
@@ -162,6 +169,22 @@ EXPORT(int, _sceIoOpenAsync) {
     return UNIMPLEMENTED();
 }
 
+// How many bytes a microsecond brings
+static int64_t storage_rate() {
+#if ECV_ORACLE && defined(__ANDROID__)
+    // lab: `setprop debug.ecv.iorate N` before the start of a game
+    static const int64_t rate = [] {
+        char text[PROP_VALUE_MAX] = {};
+        const int64_t named = __system_property_get("debug.ecv.iorate", text) > 0 ? atoll(text) : 0;
+        LOG_INFO("Storage pace: {} bytes a microsecond", named > 0 ? named : storage_pace::bytes_per_us);
+        return named > 0 ? named : storage_pace::bytes_per_us;
+    }();
+    return rate;
+#else
+    return storage_pace::bytes_per_us;
+#endif
+}
+
 int guest_read(EmuEnvState &emuenv, const SceSize size, const bool caller_waits, const std::function<int()> &read) {
     using namespace std::chrono;
     if (const int delay_ms = emuenv.cfg.current_config.file_loading_delay; delay_ms > 0) {
@@ -180,7 +203,7 @@ int guest_read(EmuEnvState &emuenv, const SceSize size, const bool caller_waits,
     }
     if (!caller_waits)
         return result;
-    const auto hold = pace.after_read(begin, steady_clock::now(), result);
+    const auto hold = pace.after_read(begin, steady_clock::now(), result, storage_rate());
     if (hold.count() > 0) {
         guest_sched_release_for_block();
         std::this_thread::sleep_for(hold);
@@ -387,7 +410,7 @@ EXPORT(int, sceIoReadAsync, const SceUID fd, void *data, const SceSize size) {
 EXPORT(int, sceIoSetPriority, const SceUID fd, const int priority) {
     TRACY_FUNC(sceIoSetPriority, fd, priority);
     if (fd < 0)
-        return RET_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return RET_ERROR(SCE_ERROR_ERRNO_EBADF);
     emuenv.io.priorities.set(fd, priority);
     return 0;
 }
@@ -395,7 +418,7 @@ EXPORT(int, sceIoSetPriority, const SceUID fd, const int priority) {
 EXPORT(int, sceIoSetPriorityForSystem, const SceUID fd, const int priority) {
     TRACY_FUNC(sceIoSetPriorityForSystem, fd, priority);
     if (fd < 0)
-        return RET_ERROR(SCE_ERROR_ERRNO_EBADFD);
+        return RET_ERROR(SCE_ERROR_ERRNO_EBADF);
     emuenv.io.priorities.set(fd, priority);
     return 0;
 }
