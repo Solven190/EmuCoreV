@@ -20,6 +20,8 @@
 #include <gxm/types.h>
 #include <mem/ptr.h>
 #include <renderer/mip_downscales.h>
+#include <renderer/repeated_copy.h>
+#include <renderer/transfer_model.h>
 #include <renderer/gxm_types.h>
 #include <renderer/vulkan/surface_policy.h>
 #include <util/containers.h>
@@ -85,6 +87,13 @@ struct CastedTexture {
     // view with the opposite gamma to the image's format (UNORM base <-> sRGB view)
     vk::ImageView alt_gamma_view = nullptr;
     uint64_t scene_timestamp = 0;
+    // The picture of the surface it holds a copy of (vkutil::sync::State::content_id, 0: not known) but for what passes have drawn since:
+    // only that has to be copied again. source_raw: it was taken from the raw image of the surface.
+    uint64_t source_id = 0;
+    bool source_raw = false;
+    vkutil::sync::IRect source_dirty{};
+    // The draws of the scene `scene_timestamp` the copy is behind (SceneWrites::mark), when it is a copy of the surface that scene renders to
+    size_t scene_point = 0;
     vk::ComponentMapping requested_swizzle{};
     uint32_t source_offset = 0;
     uint32_t cropped_x = 0;
@@ -199,6 +208,8 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
 
     // only for double buffer, do we need to sync the two views?
     bool need_buffer_sync = false;
+    // the post step makes the guest's bytes out of the mapped buffer itself (its components are in another order there)
+    bool post_sync_from_mirror = false;
 
     // the surface is synced only for GPU raw buffer reads: keep the data in the mapped
     // GPU buffer but skip the write-back to guest RAM (a CPU-side write-back would trip the
@@ -236,7 +247,8 @@ struct PostSurfaceSync {
     uint32_t stride_bytes = 0;
     uint32_t width = 0;
     uint32_t height = 0;
-    // written rectangle (diagnostics only)
+    bool from_mirror = false; // ColorSurfaceCacheInfo::post_sync_from_mirror
+    // written rectangle
     int32_t rect_x0 = 0;
     int32_t rect_y0 = 0;
     uint32_t rect_width = 0;
@@ -263,6 +275,7 @@ inline PostSurfaceSync make_post_surface_sync(const ColorSurfaceCacheInfo &surfa
     job.rect_y0 = surface.post_sync_y0;
     job.rect_width = surface.post_sync_width;
     job.rect_height = surface.post_sync_height;
+    job.from_mirror = surface.post_sync_from_mirror;
     if (surface.copy_buffer) {
         job.readback = surface.copy_buffer->mapped_data;
         job.readback_buffer = surface.copy_buffer;
@@ -409,6 +422,21 @@ private:
         vkutil::Image image;
     };
     std::vector<TransferSnapshot> transfer_snapshots;
+
+    // Images of one texel, what fills are blitted from: a game uses the same few colours again and again
+    struct FillTexel {
+        vk::Format format = vk::Format::eUndefined;
+        std::array<float, 4> color{};
+        vkutil::Image image;
+    };
+    static constexpr size_t max_fill_texels = 8;
+    std::vector<std::unique_ptr<FillTexel>> fill_texels; // the one used last comes last
+    vkutil::Image &fill_texel(vk::CommandBuffer cmd, vk::Format format, const std::array<float, 4> &color);
+    // Ends the open render pass and gives the command buffer for a transfer between scenes; null: there is none
+    vk::CommandBuffer transfer_commands(VKContext &context);
+    std::array<vk::Offset3D, 2> scaled_rect(const ColorSurfaceCacheInfo &surface, const transfer::PixelRect &rect) const;
+    // The GPU has got commands that change this part of the surface: with `write_back` guest memory gets it like at the end of a scene
+    void note_transfer_write(ColorSurfaceCacheInfo &surface, const transfer::PixelRect &rect, bool write_back);
     MipDownscales mip_downscales;
     // drops (to the destroy queue) the snapshots whose CPU copy has run
     void sweep_transfer_snapshots();
@@ -447,7 +475,9 @@ private:
         vk::ImageView view;
         vk::ImageView alt_view;
         ColorSurfaceCacheInfo *info;
-        std::function<void(vk::CommandBuffer)> record;
+        std::function<void(vk::CommandBuffer, bool in_order)> record; // in_order: behind everything recorded before (not ahead of the scene)
+        vkutil::sync::IRect read; // the part of the surface it copies
+        size_t casted_index;
     };
     std::vector<PendingCast> pending_casts;
 
@@ -595,10 +625,12 @@ public:
         return depth_address_lookup.contains(depth_address);
     }
 
-    // sceGxmTransferCopy / Downscale / Fill between cached colour surfaces as image blits and clears (P12). Returns false when
+    // sceGxmTransferCopy / Downscale between cached colour surfaces as image blits (P12). Returns false when
     // the transfer is not exactly expressible (the caller then runs the exact CPU transfer).
-    enum class ColorTransferKind { Copy, Downscale, Fill };
-    bool try_transfer_color_gpu(MemState &mem, ColorTransferKind kind, const SceGxmTransferImage &src, const SceGxmTransferImage &dst, SceGxmTransferType src_type, SceGxmTransferType dst_type, uint32_t fill_color);
+    enum class ColorTransferKind { Copy, Downscale };
+    bool try_transfer_color_gpu(MemState &mem, ColorTransferKind kind, const SceGxmTransferImage &src, const SceGxmTransferImage &dst, SceGxmTransferType src_type, SceGxmTransferType dst_type);
+    // sceGxmTransferFill of a part of a cached colour surface, under the same condition. The guest's bytes are made when it looks at them.
+    bool try_fill_gpu(MemState &mem, const SceGxmTransferImage &dst, uint32_t fill_color);
     // Records the pixel snapshot of a plain RGBA8 linear copy whose source is a cached GPU colour surface (call before check_for_surface
     // queues the CPU copy). False: nothing recorded (the texture binding then waits for the CPU copy as before).
     bool record_transfer_snapshot(MemState &mem, const SceGxmTransferImage &src, const SceGxmTransferImage &dst, SceGxmTransferType src_type, SceGxmTransferType dst_type);
@@ -616,6 +648,8 @@ public:
     // a completion queued on the wait thread after this call fires only once they are in guest memory.
     void submit_recorded_transfers(VKContext &context);
 
+    // a pass has drawn into the surface of the running scene, only inside `written`; the ids are those of its images before the pass
+    void note_pass_write(const vkutil::Image &color, uint64_t color_before, const vkutil::Image *raw, uint64_t raw_before, const vkutil::sync::IRect &written);
     void perform_pending_casts(VKContext &context, uint16_t vert_texture_count, uint16_t frag_texture_count);
     void flush_all_pending_casts();
 
@@ -656,6 +690,9 @@ public:
     // fill): flag every cached color surface overlapping it dirty so its next use re-uploads the
     // guest content. Works even where memory protection cannot trap the write.
     void mark_guest_range_written(Address first, Address end);
+    // [first, end) belongs, at least in part, to a colour surface: its content may be newer on the GPU than in guest memory
+    bool has_color_surface(Address first, Address end) const;
+    RepeatedCopies repeated_copies;
     ColorSurfaceCacheInfo *find_transfer_surface(MemState &mem, Address address, bool identity_swizzle_only = true);
     // Called when a guest address is about to be read by the GPU through raw buffer
     // accesses (e.g. a uniform buffer aliasing a rendered surface, like Killzone Mercenary's

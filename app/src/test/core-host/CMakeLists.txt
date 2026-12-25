@@ -31,23 +31,28 @@ add_executable(core_host_tests
     versioned_monitor_tests.cpp
     stub_dialog_tests.cpp
     shader_variant_key_tests.cpp
-    fetch_lift_tests.cpp "${CORE_ROOT}/shader/src/fetch_lift.cpp"
+    fetch_lift_tests.cpp "${CORE_ROOT}/shader/src/fetch_lift.cpp" "${CORE_ROOT}/shader/src/fetch_blend.cpp"
     spirv_simplify_tests.cpp "${CORE_ROOT}/shader/src/spirv_simplify.cpp"
+    draw_constants_tests.cpp "${CORE_ROOT}/shader/src/draw_constants.cpp" "${CORE_ROOT}/shader/src/gxp_parser.cpp"
+    "${CORE_ROOT}/shader/src/usse_dynamic_uniform.cpp" "${CORE_ROOT}/shader/src/usse_decode_helpers.cpp" "${CORE_ROOT}/gxm/src/gxp.cpp"
     compile_gate_tests.cpp
     compile_stats_tests.cpp
     priority_lend_tests.cpp fast_cores_tests.cpp
+    transfer_copy_tests.cpp repeated_copy_tests.cpp repeat_pace_tests.cpp
     transfer_fill_tests.cpp
     rtc_text_tests.cpp
     ngs_dsp_tests.cpp
     ngs_effects_tests.cpp
     ngs_scheduler_tests.cpp
-    ngs_float_resampler_tests.cpp
+    rate_converter_tests.cpp
     ngs_firmware_presets_tests.cpp "${CORE_ROOT}/ngs/src/firmware_presets.cpp"
     gpu_event_tests.cpp
     hle_stub_batch3_tests.cpp
     hle_stub_batch4_tests.cpp
     hle_stub_wave1_tests.cpp
     rear_touch_tests.cpp
+    front_touch_tests.cpp
+    host_pieces_tests.cpp
     save_data_write_tests.cpp
     fragment_output_tests.cpp
     surface_policy_tests.cpp
@@ -70,7 +75,7 @@ add_executable(core_host_tests
     translator_inputs_tests.cpp
     netctl_model_tests.cpp
     http_protocol_tests.cpp
-    ring_reuse_tests.cpp unread_frames_tests.cpp serial_worker_tests.cpp
+    ring_reuse_tests.cpp unread_frames_tests.cpp serial_worker_tests.cpp program_sources_tests.cpp location_map_tests.cpp code_table_tests.cpp render_thread_tools_tests.cpp
     default_uniform_reservation_tests.cpp
     vertex_pull_tests.cpp
     pkg_staging_tests.cpp
@@ -78,7 +83,7 @@ add_executable(core_host_tests
     command_alloc_tests.cpp
     gxm_texture_size_tests.cpp "${CORE_ROOT}/gxm/src/textures.cpp")
 # xxhash.c is compiled in; shader_cache_file.h only needs its declarations
-target_sources(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash/xxhash.c" "${CORE_ROOT}/ngs/src/float_resampler.cpp")
+target_sources(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash/xxhash.c" "${CORE_ROOT}/ngs/src/rate_converter.cpp")
 target_include_directories(core_host_tests PRIVATE "${ECV_ROOT}/external/xxHash")
 # shader/src/fetch_lift.cpp reads the SPIR-V enums of the vendored glslang
 target_include_directories(core_host_tests PRIVATE "${ECV_ROOT}/external/glslang")
@@ -95,7 +100,7 @@ target_include_directories(core_host_tests PRIVATE
     "${CORE_ROOT}/display/include"
     "${CORE_ROOT}/renderer/include"
     "${CORE_ROOT}/shader/include"
-    "${CORE_ROOT}/gxm/include" "${CORE_ROOT}/threads/include"
+    "${CORE_ROOT}/gxm/include" "${CORE_ROOT}/threads/include" "${CORE_ROOT}/vkutil/include"
     "${CORE_ROOT}/util/include"
     "${CORE_ROOT}/mem/include"
     "${CORE_ROOT}/rtc/include"
@@ -115,6 +120,10 @@ target_include_directories(core_host_tests PRIVATE
     "${CORE_ROOT}/codec/include"
     "${CORE_ROOT}/modules/SceLibKernel")
 target_compile_definitions(core_host_tests PRIVATE ECV_CORE_ROOT="${CORE_ROOT}")
+# the program analysis includes the log header: the stub one is enough
+set_source_files_properties("${CORE_ROOT}/shader/src/draw_constants.cpp" "${CORE_ROOT}/shader/src/gxp_parser.cpp"
+    "${CORE_ROOT}/shader/src/usse_dynamic_uniform.cpp" "${CORE_ROOT}/shader/src/usse_decode_helpers.cpp" "${CORE_ROOT}/gxm/src/gxp.cpp"
+    PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/shader_shim;${ECV_ROOT}/external/fmt/include" COMPILE_DEFINITIONS FMT_HEADER_ONLY COMPILE_OPTIONS -w)
 target_link_libraries(core_host_tests PRIVATE gtest_host)
 target_compile_options(core_host_tests PRIVATE -Wall -Wextra)
 
@@ -189,7 +198,7 @@ add_executable(savestate_host_tests EXCLUDE_FROM_ALL
     "${RENDERER_SRC}/vulkan/surface_cache_snapshot_codec.cpp" "${CORE_ROOT}/vkutil/src/image_snapshot.cpp"
     "${CORE_ROOT}/gxm/src/color.cpp" "${CORE_ROOT}/gxm/src/transfer.cpp" "${CORE_ROOT}/modules/SceGxm/SceGxm.cpp"
     "${CORE_ROOT}/io/src/device.cpp" "${CORE_ROOT}/io/src/file.cpp" "${CORE_ROOT}/io/src/filesystem.cpp"
-    "${CORE_ROOT}/io/src/io.cpp" "${CORE_ROOT}/io/src/state_functions.cpp"
+    "${CORE_ROOT}/io/src/io.cpp" "${CORE_ROOT}/io/src/state_functions.cpp" "${CORE_ROOT}/rtc/src/rtc.cpp"
     "${CORE_ROOT}/util/src/string_utils.cpp" "${CORE_ROOT}/util/src/fs_utils.cpp")
 target_sources(savestate_host_tests PRIVATE archive_host_shim.cpp)
 target_include_directories(savestate_host_tests PRIVATE ${SS_INCLUDES})
@@ -214,7 +223,7 @@ target_link_options(surface_codec_host_tests PRIVATE -static -Wl,/force:unresolv
 # B132 render-pass / layout-table sync masks (vulkan.hpp structs only, no device).
 # Build and run with run-core-host-tests.ps1 -Target render_sync_host_tests.
 add_executable(render_sync_host_tests EXCLUDE_FROM_ALL
-    render_pass_sync_tests.cpp sync_tracker_tests.cpp gpu_caps_tests.cpp render_pass_policy_tests.cpp pipeline_cache_file_tests.cpp gpu_policy_golden_tests.cpp
+    render_pass_sync_tests.cpp sync_tracker_tests.cpp scene_writes_tests.cpp texture_sets_tests.cpp gpu_caps_tests.cpp render_pass_policy_tests.cpp pipeline_cache_file_tests.cpp gpu_policy_golden_tests.cpp
     "${CORE_ROOT}/vkutil/src/vkutil.cpp" "${CORE_ROOT}/vkutil/src/sync_tracker.cpp")
 target_include_directories(render_sync_host_tests PRIVATE ${SS_INCLUDES})
 target_compile_definitions(render_sync_host_tests PRIVATE ${SS_DEFINES})
@@ -226,7 +235,7 @@ target_link_options(render_sync_host_tests PRIVATE -static -Wl,/force:unresolved
 # Build and run with run-core-host-tests.ps1 -Target buildout_host_tests.
 add_executable(buildout_host_tests EXCLUDE_FROM_ALL
     colour_format_tests.cpp visibility_model_tests.cpp raster_model_tests.cpp transfer_model_tests.cpp mip_downscales_tests.cpp buffer_store_model_tests.cpp pipeline_fast_key_tests.cpp mem_protect_tests.cpp guest_forward_tests.cpp
-    ngs_rate_resampler_tests.cpp "${CORE_ROOT}/ngs/src/rate_resampler.cpp" "${CORE_ROOT}/ngs/src/float_resampler.cpp"
+    ngs_saved_converter_tests.cpp "${CORE_ROOT}/ngs/src/rate_converter.cpp"
     "${CORE_ROOT}/vkutil/src/vkutil.cpp" "${CORE_ROOT}/mem/src/mem.cpp" "${CORE_ROOT}/mem/src/allocator.cpp")
 target_include_directories(buildout_host_tests PRIVATE ${SS_INCLUDES})
 target_compile_definitions(buildout_host_tests PRIVATE ${SS_DEFINES})
@@ -250,16 +259,8 @@ target_link_options(tex_decode_host_tests PRIVATE -static)
 # Build and run with run-core-host-tests.ps1 -Target ngs_bench_host (not part of "all").
 set(NGS_SRC "${CORE_ROOT}/ngs/src")
 file(GLOB NGS_SOURCES "${NGS_SRC}/*.cpp" "${NGS_SRC}/modules/*.cpp")
-# The rate converter's kernels use fused multiply-adds (as the AArch64 build of libswresample does): with the hardware
-# instruction the host benchmark times them realistically, so that one file is built with -mfma.
-list(FILTER NGS_SOURCES EXCLUDE REGEX "float_resampler\.cpp$")
-add_library(float_resampler_fma OBJECT "${NGS_SRC}/float_resampler.cpp")
-target_include_directories(float_resampler_fma PRIVATE "${CORE_ROOT}/ngs/include")
-target_compile_options(float_resampler_fma PRIVATE -mfma)
-set_target_properties(float_resampler_fma PROPERTIES EXCLUDE_FROM_ALL TRUE)
 add_executable(ngs_bench_host EXCLUDE_FROM_ALL
     ngs_bench/ngs_bench.cpp ngs_bench/swr_stand_in.cpp ngs_bench/mem_stand_in.cpp ngs_bench/decoder_stand_in.cpp
-    $<TARGET_OBJECTS:float_resampler_fma>
     ${NGS_SOURCES}
     "${CORE_ROOT}/codec/src/pcm.cpp" "${CORE_ROOT}/codec/src/atrac9.cpp" ${LIBATRAC9_SOURCES})
 target_include_directories(ngs_bench_host PRIVATE ${SS_INCLUDES} "${ECV_ROOT}/external/ffmpeg/include" "${LIBATRAC9_SRC}")
@@ -272,8 +273,9 @@ target_link_options(ngs_bench_host PRIVATE -static -Wl,/force:unresolved)
 # NGS player PCM / HE-ADPCM decoder (codec/src/pcm.cpp) against a per-sample reference; libswresample is the benchmark's stand-in.
 # Build and run with run-core-host-tests.ps1 -Target ngs_pcm_host_tests.
 add_executable(ngs_pcm_host_tests EXCLUDE_FROM_ALL
-    ngs_pcm_decoder_tests.cpp ngs_bench/swr_stand_in.cpp ngs_bench/decoder_stand_in.cpp "${CORE_ROOT}/codec/src/pcm.cpp")
-target_include_directories(ngs_pcm_host_tests PRIVATE ${SS_INCLUDES} "${ECV_ROOT}/external/ffmpeg/include")
+    ngs_pcm_decoder_tests.cpp ngs_bench/swr_stand_in.cpp ngs_bench/decoder_stand_in.cpp "${CORE_ROOT}/codec/src/pcm.cpp"
+    ngs_atrac9_state_tests.cpp "${CORE_ROOT}/codec/src/atrac9.cpp" "${CORE_ROOT}/ngs/src/rate_converter.cpp" ${LIBATRAC9_SOURCES})
+target_include_directories(ngs_pcm_host_tests PRIVATE ${SS_INCLUDES} "${ECV_ROOT}/external/ffmpeg/include" "${LIBATRAC9_SRC}")
 target_compile_definitions(ngs_pcm_host_tests PRIVATE ${SS_DEFINES})
 set_target_properties(ngs_pcm_host_tests PROPERTIES CXX_STANDARD 23)
 target_link_libraries(ngs_pcm_host_tests PRIVATE gtest_host ss_third_party_host boost_fs_host)

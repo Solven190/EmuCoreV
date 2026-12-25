@@ -199,6 +199,11 @@ bool GuestFlagUse::EndOfFunction(const IR::Block& block) const {
     return end_with_functions && !BehindCall(block) && !boost::icl::contains(keep_flags, A32::LocationDescriptor{block.EndLocation()}.PC() - 1);
 }
 
+bool GuestFlagUse::CallsSomebody(const IR::Block& block) const {
+    const IR::Term::Terminal& terminal = block.GetTerminal();
+    return end_with_functions && boost::get<IR::Term::FastDispatchHint>(&terminal) && BehindCall(block);
+}
+
 bool GuestFlagUse::ReturnsFlags(const IR::Block& block) const {
     if (!end_with_functions || BehindCall(block) || EndOfFunction(block)) {
         return false;
@@ -211,8 +216,8 @@ bool GuestFlagUse::ReturnsFlags(const IR::Block& block) const {
 }
 
 GuestFlagUse::Summary GuestFlagUse::Get(IR::LocationDescriptor location) {
-    if (const auto iter = blocks.find(location); iter != blocks.end()) {
-        return iter->second;
+    if (const Summary* const found = Find(location)) {
+        return *found;
     }
 
     const IR::Block* const translated = translate(location);
@@ -237,7 +242,7 @@ const GuestFlagUse::Summary& GuestFlagUse::Summarize(const IR::Block& block) {
         summary.writes |= effect.writes;
     }
     u32 end_reads = 0;
-    const bool known = EndOf(block.GetTerminal(), EndOfFunction(block), end_reads, summary.next, summary.next_count);
+    const bool known = CallsSomebody(block) || EndOf(block.GetTerminal(), EndOfFunction(block), end_reads, summary.next, summary.next_count);
     if (!known) {
         summary.unknown |= ReturnsFlags(block) ? 0 : all_flags & ~end_reads & ~summary.reads & ~summary.writes;
         end_reads = all_flags;
@@ -247,11 +252,16 @@ const GuestFlagUse::Summary& GuestFlagUse::Summarize(const IR::Block& block) {
     if (block.GetCondition() != IR::Cond::AL) {
         summary.reads |= FlagsOfCond(block.GetCondition());
         summary.writes = 0;
-        if (known) {
+        const auto end = summary.next.begin() + summary.next_count;
+        if (known && std::find(summary.next.begin(), end, block.ConditionFailedLocation()) == end) {
             summary.next[summary.next_count++] = block.ConditionFailedLocation();
         }
     }
-    return blocks.insert({location, summary}).first->second;
+    Seen& entry = SeenAt(location);
+    entry.when = now;
+    entry.location = location;
+    entry.summary = std::move(summary);
+    return entry.summary;
 }
 
 u32 GuestFlagUse::LiveAt(IR::LocationDescriptor location, int depth, LookedAt& looked_at, u32 unknown) {
@@ -283,7 +293,7 @@ u32 GuestFlagUse::LiveBehind(const IR::Block& block, LookedAt& looked_at) {
     u32 end_reads = 0;
     size_t next_count = 0;
     std::array<IR::LocationDescriptor, 3> next{nowhere, nowhere, nowhere};
-    if (!EndOf(block.GetTerminal(), EndOfFunction(block), end_reads, next, next_count)) {
+    if (!CallsSomebody(block) && !EndOf(block.GetTerminal(), EndOfFunction(block), end_reads, next, next_count)) {
         return all_flags;
     }
     u32 live = 0;

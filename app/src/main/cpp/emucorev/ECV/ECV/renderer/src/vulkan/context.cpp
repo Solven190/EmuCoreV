@@ -103,6 +103,7 @@ void VKContext::wait_thread_body(const MemState &mem) {
     // timeline tracking: the highest value requested since the last wait (one semaphore wait replaces the whole fence list)
     uint64_t timeline_target = 0;
     bool timeline_mixed = false;
+    int64_t first_submitted_ns = 0; // of the fences that are waited for
 
     auto wait_for_fences = [&]() {
         while (!fences.empty()) {
@@ -121,6 +122,7 @@ void VKContext::wait_thread_body(const MemState &mem) {
 #if ECV_LAB_PROF
                 ecv::oracle::prof::st::ev(ecv::oracle::prof::st::WT_FENCE_DONE, timeline_target, fences.size());
 #endif
+                state.gpu_busy.Done(first_submitted_ns, adpf::MonotonicNs());
                 // don't reset them
                 fences.clear();
                 timeline_target = 0;
@@ -154,6 +156,8 @@ void VKContext::wait_thread_body(const MemState &mem) {
 
         std::visit(overloaded{
                        [&](FenceWaitRequest &request) {
+                           if (fences.empty())
+                               first_submitted_ns = request.submitted_ns;
                            fences.push_back(request.fence);
                            // a request without a value (early submits) forces the fence wait for the whole list
                            if (request.timeline_value == 0)
@@ -310,6 +314,7 @@ static void ensure_mask_image(VKContext &context) {
 static void configure_context_scene(VKContext &context, MemState &mem, VKRenderTarget *rt,
     const FeatureState &features, const VKContextSnapshot *resume) {
     const bool restoring = resume != nullptr;
+    context.scene_writes.begin_scene();
     // sceGxmBeginSceneEx (scene_depth_stencil_load): what this scene loads when that is another surface's content
     const Address ds_load_source = restoring ? 0 : context.pending_ds_load_source;
     const bool ds_load_none = !restoring && context.pending_ds_load_none;
@@ -319,7 +324,6 @@ static void configure_context_scene(VKContext &context, MemState &mem, VKRenderT
         context.state.surface_cache.resolve_ds_scene_end(context.scene_wrote_depth);
         context.scene_wrote_depth = false;
         context.scene_has_drawn = false;
-        context.scene_macroblock_flushed = false;
 
         context.rendered_rect_x0 = INT32_MAX;
         context.rendered_rect_y0 = INT32_MAX;
@@ -332,7 +336,6 @@ static void configure_context_scene(VKContext &context, MemState &mem, VKRenderT
     } else {
         context.scene_wrote_depth = resume->scene_wrote_depth;
         context.scene_has_drawn = resume->scene_has_drawn;
-        context.scene_macroblock_flushed = resume->scene_macroblock_flushed;
         context.is_first_scene_draw = resume->is_first_scene_draw;
         context.surface_downscale = resume->surface_downscale;
         context.viewport = vk::Viewport{
@@ -646,15 +649,19 @@ bool restore_context_scene_checkpoint(VKContext &context, MemState &mem, VKRende
     return context.is_recording && !context.in_renderpass;
 }
 
-void VKContext::split_prerender() {
+void VKContext::begin_next_prerender() {
     FrameObject &frame = state.frame();
-    if (!is_recording || !prerender_cmd)
-        return;
     if (frame.split_cursor == frame.split_cmds.size()) {
         vk::CommandBufferAllocateInfo info{ .commandPool = frame.prerender_pool, .commandBufferCount = 1 };
         frame.split_cmds.push_back(state.device.allocateCommandBuffers(info)[0]);
     }
-    const vk::CommandBuffer next = frame.split_cmds[frame.split_cursor++];
+    prerender_cmd = frame.split_cmds[frame.split_cursor++];
+    prerender_cmd.begin(vk::CommandBufferBeginInfo{ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
+}
+
+void VKContext::split_prerender() {
+    if (!is_recording || !prerender_cmd)
+        return;
 
     prerender_cmd.end();
     cmdbuffers_to_submit.push_back(prerender_cmd);
@@ -683,8 +690,7 @@ void VKContext::split_prerender() {
         state.texture_cache.stamp_staging(timeline_value);
     prerender_decode_bytes = 0;
 
-    prerender_cmd = next;
-    prerender_cmd.begin(vk::CommandBufferBeginInfo{ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
+    begin_next_prerender();
 }
 
 void VKContext::start_recording(bool first_in_scene) {
@@ -827,20 +833,11 @@ void VKContext::start_render_pass(bool create_descriptor_set) {
 
     curr_renderpass_info = vk::RenderPassBeginInfo{};
 
-    if (render_target->has_macroblock_sync && !ignore_macroblock) {
-        // set the render area to the correct macroblock
-        curr_renderpass_info.renderArea = vk::Rect2D{
-            .offset = {
-                last_macroblock_x * render_target->macroblock_width,
-                last_macroblock_y * render_target->macroblock_height },
-            .extent = { render_target->macroblock_width, render_target->macroblock_height }
-        };
-    } else {
-        curr_renderpass_info.renderArea = vk::Rect2D{
-            .offset = { 0, 0 },
-            .extent = { render_target->width, render_target->height }
-        };
-    }
+    // (what it really loads and stores is cut down to what it draws when it is emitted)
+    curr_renderpass_info.renderArea = vk::Rect2D{
+        .offset = { 0, 0 },
+        .extent = { render_target->width, render_target->height }
+    };
 
     if (current_fb_width != 0) {
         const uint32_t max_w = current_fb_width - std::min<uint32_t>(current_fb_width, static_cast<uint32_t>(curr_renderpass_info.renderArea.offset.x));
@@ -849,20 +846,13 @@ void VKContext::start_render_pass(bool create_descriptor_set) {
         curr_renderpass_info.renderArea.extent.height = std::min(curr_renderpass_info.renderArea.extent.height, max_h);
     }
 
-    if (render_target->has_macroblock_sync) {
-        const auto &area = curr_renderpass_info.renderArea;
-        rendered_rect_x0 = std::min(rendered_rect_x0, area.offset.x);
-        rendered_rect_y0 = std::min(rendered_rect_y0, area.offset.y);
-        rendered_rect_x1 = std::max(rendered_rect_x1, area.offset.x + static_cast<int32_t>(area.extent.width));
-        rendered_rect_y1 = std::max(rendered_rect_y1, area.offset.y + static_cast<int32_t>(area.extent.height));
-    }
-
     // only the depth-stencil attachment may be clear if not force loaded. It can sit at attachment index 1 or 2 (raw u16 attachment present) so provide the value at both
     const vk::ClearDepthStencilValue ds_clear{
         .depth = normalized_depth_clear(record.depth_stencil_surface.background_depth),
         .stencil = record.depth_stencil_surface.stencil
     };
     pass_area = curr_renderpass_info.renderArea;
+    scene_writes.begin_pass();
     pass_ds_clear = ds_clear;
     begin_deferred_pass();
 #if ECV_LAB_PROF
@@ -958,7 +948,9 @@ void VKContext::begin_deferred_pass() {
     pass_secondary = frame.secondary_cmds[frame.secondary_cursor++];
     instance_draws = 0;
     instance_queries = 0;
+    instance_vertex_textures = false;
     inst_rect = {};
+    inst_ds_clear_rect = {};
     inst_depth_overwritten = inst_stencil_overwritten = false;
     // the ops this instance begins with: later changes of dyn_pass (the "load from now on" upgrades done right after the first draw) are for the NEXT instance
     inst_pass = dyn_pass;
@@ -1042,12 +1034,16 @@ void VKContext::emit_pass(bool scene_end) {
 #endif
         return;
     }
+    if (instance_vertex_textures)
+        vertex_texture_barrier(render_cmd);
     const sync::IRect area_rect{ pass_area.offset.x, pass_area.offset.y, pass_area.offset.x + static_cast<int32_t>(pass_area.extent.width),
         pass_area.offset.y + static_cast<int32_t>(pass_area.extent.height) };
-    // everything this instance can have written: its draws, and the whole area when it cleared depth/stencil
-    sync::IRect written = inst_rect;
+    // everything this instance can have written: its draws, in depth/stencil what it cleared as well
+    const sync::IRect written = inst_rect;
+    sync::IRect ds_written = written;
+    ds_written.add(inst_ds_clear_rect);
     if (inst_depth_overwritten || inst_stencil_overwritten)
-        written.add(area_rect);
+        ds_written.add(area_rect);
     // content states before the begin barriers mark the attachments dirty
     const sync::State color_before = current_color_base_image ? current_color_base_image->sync : sync::State{};
     const sync::State raw_before = current_color_raw_image ? current_color_raw_image->sync : sync::State{};
@@ -1055,7 +1051,7 @@ void VKContext::emit_pass(bool scene_end) {
     struct KeepCleared {
         VKContext &c;
         const sync::State &color, &raw, &ds;
-        const sync::IRect &written;
+        const sync::IRect &written, &ds_written;
         bool disarm = false;
         ~KeepCleared() {
             if (disarm)
@@ -1065,9 +1061,11 @@ void VKContext::emit_pass(bool scene_end) {
             if (c.current_color_raw_image)
                 sync::keep_cleared_after_pass_begin(c.current_color_raw_image->sync, raw, written);
             if (c.current_ds_image)
-                sync::keep_cleared_after_pass_begin(c.current_ds_image->sync, ds, written);
+                sync::keep_cleared_after_pass_begin(c.current_ds_image->sync, ds, ds_written);
+            if (c.current_color_base_image && !c.interlock_pass_active)
+                c.state.surface_cache.note_pass_write(*c.current_color_base_image, color.content_id, c.current_color_raw_image, raw.content_id, written);
         }
-    } keep_cleared{ *this, color_before, raw_before, ds_before, written };
+    } keep_cleared{ *this, color_before, raw_before, ds_before, written, ds_written };
     // a multisampled instance renders into its own MS attachments and resolves: the tracked surface images are only written by the resolve, so their
     // Cleared content is not kept (conservative: Dirty after the pass)
     if (ms_scene.active)
@@ -1097,11 +1095,26 @@ void VKContext::emit_pass(bool scene_end) {
     vk::ClearDepthStencilValue ds_clear = pass_ds_clear;
     if (ds_choice == sync::LoadChoice::Clear)
         ds_clear = vk::ClearDepthStencilValue{ ds_cleared.depth, ds_cleared.stencil };
+    // the load op of the pass gives the area another value than the one the image is known to be cleared to
+    if ((!inst_pass.depth_load && ds_clear.depth != ds_cleared.depth) || (!inst_pass.stencil_load && ds_clear.stencil != ds_cleared.stencil))
+        ds_written.add(area_rect);
     const bool ds_discard = ds_choice == sync::LoadChoice::DontCare;
     // a multisampled instance resolves into the single sample depth/stencil (content outside the render area survives): tracked as kept
     const bool ds_loaded = ms_scene.active || ((depth_load || stencil_load) && ds_choice == sync::LoadChoice::Load);
     if (ds_choice != sync::LoadChoice::Load)
         depth_load = stencil_load = false; // CLEAR (VkRenderPass: the variant that clears) / DONT_CARE (dynamic rendering, below)
+    // The pass covers only what it writes: a tiled GPU loads and stores nothing around it. Not when it is the pass that gives the whole area its
+    // depth/stencil value. An attachment known to be cleared keeps its value around the pass, unless a store of it was dropped.
+    const bool ds_gets_value = current_ds_image && current_ds_image->image && ds_choice != sync::LoadChoice::DontCare && !(depth_load && stencil_load)
+        && (ds_choice != sync::LoadChoice::Clear || current_ds_image->sync.store_dropped);
+    const bool whole_area = ms_scene.active || interlock_pass_active || ds_gets_value;
+    const sync::IRect covered = whole_area ? area_rect : sync::pass_area_for(area_rect, ds_written);
+    const vk::Rect2D covered_area{ { covered.x0, covered.y0 }, { static_cast<uint32_t>(covered.x1 - covered.x0), static_cast<uint32_t>(covered.y1 - covered.y0) } };
+    if (current_ds_image && !store)
+        current_ds_image->sync.store_dropped = true;
+    else if (ds_gets_value && !interlock_pass_active && !depth_load && !stencil_load && area_rect.x0 <= 0 && area_rect.y0 <= 0
+        && area_rect.x1 >= static_cast<int32_t>(current_ds_image->width) && area_rect.y1 >= static_cast<int32_t>(current_ds_image->height))
+        current_ds_image->sync.store_dropped = false;
 
 #if ECV_ORACLE
     if (ecv::oracle::gpu::enabled())
@@ -1156,8 +1169,8 @@ void VKContext::emit_pass(bool scene_end) {
             const bool ds_clears = !interlock_pass_active && !(depth_load && stencil_load);
             const uint32_t ops = (current_color_loaded ? 0u : 2u) | (1u << 2) | ((ds_clears ? 1u : 0u) << 3) | ((store ? 1u : 0u) << 5) | ((has_ds ? 1u : 0u) << 6)
                 | ((ms_scene.active ? 1u : 0u) << 7) | ((interlock_pass_active ? 1u : 0u) << 8) | ((scene_end ? 1u : 0u) << 9);
-            ecv::oracle::prof::pass_emit_begin(reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(render_cmd)), ops, pass_area.offset.x, pass_area.offset.y,
-                pass_area.extent.width, pass_area.extent.height, 0, 0);
+            ecv::oracle::prof::pass_emit_begin(reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(render_cmd)), ops, covered.x0, covered.y0,
+                covered_area.extent.width, covered_area.extent.height, 0, 0);
         }
 #endif
         if (ms_scene.active) {
@@ -1166,7 +1179,7 @@ void VKContext::emit_pass(bool scene_end) {
             std::array<vk::ClearValue, 3> clear_values{};
             clear_values[1].depthStencil = ds_clear;
             clear_values[2].depthStencil = ds_clear;
-            vk::RenderPassBeginInfo info{ .renderPass = pass, .framebuffer = framebuffer, .renderArea = pass_area };
+            vk::RenderPassBeginInfo info{ .renderPass = pass, .framebuffer = framebuffer, .renderArea = covered_area };
             // only the depth/stencil attachment (index 1, or 2 behind the raw alias) can clear; the interlock pass only loads
             const uint32_t ds_index = current_color_raw_image ? 2U : 1U;
             const bool ds_clears = !interlock_pass_active && !(depth_load && stencil_load);
@@ -1293,7 +1306,7 @@ void VKContext::emit_pass(bool scene_end) {
 
     vk::RenderingInfo rendering{
         .flags = vk::RenderingFlagBits::eContentsSecondaryCommandBuffers,
-        .renderArea = pass_area,
+        .renderArea = covered_area,
         .layerCount = 1,
         .colorAttachmentCount = inst_pass.has_raw ? 2u : 1u,
         .pColorAttachments = colors.data(),
@@ -1307,8 +1320,8 @@ void VKContext::emit_pass(bool scene_end) {
         const uint32_t ops = op_bits(colors[0].loadOp) | ((colors[0].storeOp == vk::AttachmentStoreOp::eStore ? 1u : 0u) << 2)
             | (op_bits(ds_has_depth ? depth.loadOp : stencil.loadOp) << 3) | ((store ? 1u : 0u) << 5) | ((has_ds ? 1u : 0u) << 6)
             | ((ms_scene.active ? 1u : 0u) << 7) | ((interlock_pass_active ? 1u : 0u) << 8) | ((scene_end ? 1u : 0u) << 9);
-        ecv::oracle::prof::pass_emit_begin(reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(render_cmd)), ops, pass_area.offset.x, pass_area.offset.y,
-            pass_area.extent.width, pass_area.extent.height, 0, 0);
+        ecv::oracle::prof::pass_emit_begin(reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(render_cmd)), ops, covered.x0, covered.y0,
+            covered_area.extent.width, covered_area.extent.height, 0, 0);
     }
 #endif
     if (ms_scene.active) {
@@ -1322,7 +1335,7 @@ void VKContext::emit_pass(bool scene_end) {
     ecv::oracle::prof::pass_emit_end(reinterpret_cast<uint64_t>(static_cast<VkCommandBuffer>(render_cmd)), instance_draws, 0);
 #endif
 
-    const sync::Stage sampled = sync::S::eVertexShader | sync::S::eFragmentShader | sync::S::eTransfer;
+    const sync::Stage sampled = sync::S::eFragmentShader | sync::S::eTransfer;
     const sync::Access readable = sync::A::eShaderRead | sync::A::eTransferRead | sync::A::eInputAttachmentRead;
     sync::Batch after;
     const auto finish = [&](vkutil::Image *img, vk::ImageLayout layout, const vk::ImageSubresourceRange &range) {
@@ -1545,7 +1558,7 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
 
     if (state.features.enable_memory_mapping) {
         // send it to the wait queue
-        state.request_queue.push(FenceWaitRequest{ fence, timeline_value });
+        state.request_queue.push(FenceWaitRequest{ fence, timeline_value, adpf::MonotonicNs() });
 
         for (auto &resolve : pending_visibility)
             state.request_queue.push(VisibilityResolveRequest{ std::move(resolve) });
@@ -1675,44 +1688,66 @@ std::optional<BufferSyncRequest> VKContext::make_buffer_sync_request(const Color
     return BufferSyncRequest{ info.data.address(), static_cast<uint32_t>(info.total_bytes) };
 }
 
-void VKContext::check_for_macroblock_change(bool is_draw) {
+void VKContext::enter_macroblock() {
     if (!render_target || !render_target->has_macroblock_sync)
         return;
 
-    if (!ignore_macroblock && (scissor.extent.width > render_target->macroblock_width || scissor.extent.height > render_target->macroblock_height)) {
-        // flower does not specify a scissor adapted to the current macroblock
-        // so fallback to the slow path (one scene per draw, can't really do better)
-        // TODO: with the feedback loop extension we can do better
+    // a scissor larger than a macroblock: the draws of this scene are not sorted by macroblocks
+    if (scissor.extent.width > render_target->macroblock_width || scissor.extent.height > render_target->macroblock_height)
         ignore_macroblock = true;
-        // in this case every instance must load the depth stencil (its store follows from "this is not the end of the scene")
-        dyn_pass.depth_load = dyn_pass.stencil_load = true;
+
+    last_macroblock_x = static_cast<uint16_t>(scissor.offset.x / render_target->macroblock_width);
+    last_macroblock_y = static_cast<uint16_t>(scissor.offset.y / render_target->macroblock_height);
+}
+
+uint32_t VKContext::current_macroblock() const {
+    return ignore_macroblock ? SceneWrites::no_block : (static_cast<uint32_t>(last_macroblock_y) << 16 | last_macroblock_x);
+}
+
+void VKContext::note_macroblock_draw(const vkutil::sync::IRect &area) {
+    if (!render_target->has_macroblock_sync)
+        return;
+
+    scene_writes.add(area, current_macroblock());
+
+    vkutil::sync::IRect block{ 0, 0, static_cast<int32_t>(render_target->width), static_cast<int32_t>(render_target->height) };
+    if (!ignore_macroblock) {
+        block.x0 = last_macroblock_x * render_target->macroblock_width;
+        block.y0 = last_macroblock_y * render_target->macroblock_height;
+        block.x1 = std::min(block.x1, block.x0 + render_target->macroblock_width);
+        block.y1 = std::min(block.y1, block.y0 + render_target->macroblock_height);
     }
+    if (current_fb_width != 0) {
+        block.x1 = std::min(block.x1, static_cast<int32_t>(current_fb_width));
+        block.y1 = std::min(block.y1, static_cast<int32_t>(current_fb_height));
+    }
+    rendered_rect_x0 = std::min(rendered_rect_x0, block.x0);
+    rendered_rect_y0 = std::min(rendered_rect_y0, block.y0);
+    rendered_rect_x1 = std::max(rendered_rect_x1, block.x1);
+    rendered_rect_y1 = std::max(rendered_rect_y1, block.y1);
+}
 
-    // use the scissor to know in which macroblock we are
-    uint16_t curr_macroblock_x = scissor.offset.x / render_target->macroblock_width;
-    uint16_t curr_macroblock_y = scissor.offset.y / render_target->macroblock_height;
-
-    if ((ignore_macroblock && is_draw) || curr_macroblock_x != last_macroblock_x || curr_macroblock_y != last_macroblock_y) {
-        // we changed the current macroblock, restart the renderpass
-        last_macroblock_x = curr_macroblock_x;
-        last_macroblock_y = curr_macroblock_y;
-
-        // the finished block's content is now visible to samples within this scene
-        scene_macroblock_flushed = true;
-
-        if (in_renderpass) {
+void VKContext::finish_drawn_macroblocks() {
+    if (!in_renderpass)
+        return;
 #if ECV_ORACLE
     ecv::oracle::gpu::rp_reason("macroblock_change");
 #endif
 #if ECV_LAB_PROF
-            ecv::oracle::prof::pass_reason(ecv::oracle::prof::PR_MACROBLOCK);
+    ecv::oracle::prof::pass_reason(ecv::oracle::prof::PR_MACROBLOCK);
 #endif
-            SceGxmNotification empty_notification{};
-            stop_recording(empty_notification, empty_notification, false);
-            start_recording();
-            scene_timestamp++;
-        }
-    }
+    const SceGxmNotification empty_notification{};
+    stop_recording(empty_notification, empty_notification, false);
+    start_recording();
+    scene_timestamp++;
+}
+
+void reset_frame_commands(const vk::Device device, FrameCommands &commands) {
+    device.resetCommandPool(commands.prerender_pool);
+    device.resetCommandPool(commands.render_pool);
+    commands.scene_cursor = 0;
+    commands.secondary_cursor = 0;
+    commands.split_cursor = 0;
 }
 
 void new_frame(VKContext &context) {
@@ -1816,16 +1851,14 @@ void new_frame(VKContext &context) {
         frame.rendered_fences.clear();
     }
 
-    device.resetCommandPool(frame.prerender_pool);
-    device.resetCommandPool(frame.render_pool);
-    frame.scene_cursor = 0;
-    frame.secondary_cursor = 0;
-    frame.split_cursor = 0;
+    // the GPU is done with everything that was recorded for this frame slot
+    FrameCommands &commands = frame;
+    commands = context.state.frame_commands.exchange(std::move(commands));
 
     // set the position in the used descriptor queue back to the beginning
     for (int i = 0; i < 16; i++) {
-        frame.vert_descriptors[i].descriptors_idx = 0;
-        frame.frag_descriptors[i].descriptors_idx = 0;
+        frame.vert_descriptors[i].begin_round();
+        frame.frag_descriptors[i].begin_round();
     }
     frame.color_descriptor.descriptors_idx = 0;
     msaa::begin_frame(context.state, static_cast<int>(&frame - context.state.frames.data()));

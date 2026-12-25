@@ -24,14 +24,17 @@
 #include <mem/block.h>
 #include <mem/ptr.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 struct CPUContext;
 
@@ -57,6 +60,7 @@ struct GuestHostWork {
 struct ThreadParams;
 struct KernelState;
 struct SyncPrimitive;
+struct SyncPrimitive;
 
 typedef std::unique_ptr<CPUState, std::function<void(CPUState *)>> CPUStatePtr;
 typedef std::function<void(CPUState &, uint32_t, SceUID)> CallImport;
@@ -70,7 +74,7 @@ enum class ThreadStatus : SceUInt32 {
     suspended = SCE_KERNEL_THREAD_STATUS_SUSPENDED, // Suspended by debugger
 };
 
-struct ThreadState {
+struct ThreadState : std::enable_shared_from_this<ThreadState> {
     mutable std::mutex mutex;
     std::string name;
     SceUID id;
@@ -97,6 +101,18 @@ struct ThreadState {
 
     std::condition_variable status_cond;
     uint32_t returned_value = 0;
+
+    // The mutexes, semaphores and event flags this thread used last, by uid. Only the thread itself looks here.
+    struct RecentObject {
+        std::shared_ptr<SyncPrimitive> object;
+        const void *registry = nullptr; // the map it is in, one for each kind
+        uint64_t generation = 0; // of the kernel
+    };
+    // Two that share a place send every use to the map all threads share, so a thread that has more of them gets more places
+    // (always a power of two).
+    static constexpr size_t recent_objects_first = 256, recent_objects_most = 8192;
+    std::vector<RecentObject> recent_objects = std::vector<RecentObject>(recent_objects_first);
+    uint32_t recent_objects_pushed_out = 0; // living ones by others, since the places grew
 
     ThreadState() = delete;
     explicit ThreadState(SceUID id, KernelState &kernel, MemState &mem);
@@ -146,6 +162,8 @@ struct ThreadState {
 
     // Runs the notified callbacks of this thread and returns how many ran. Called by the thread itself.
     SceUInt32 process_callbacks();
+    // process_callbacks() would do nothing now
+    [[nodiscard]] bool no_callbacks_to_run();
     // Tells this thread that one of its callbacks was notified, so a wait with callbacks runs it.
     void notify_callbacks();
     // Adds a callback this thread created. Called by the thread itself.

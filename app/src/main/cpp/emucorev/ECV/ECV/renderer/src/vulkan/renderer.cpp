@@ -166,6 +166,22 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_report_callback(
 #endif
 
 // Android 17 rejects an instance that asks for Vulkan 1.0 when the loader advertises 1.1+
+// Every view and sampler the core destroys goes through the dispatcher: the descriptor sets that remember one learn it here (texture_sets.h)
+static void watch_destroyed_handles() {
+    static PFN_vkDestroyImageView destroy_view;
+    static PFN_vkDestroySampler destroy_sampler;
+    destroy_view = VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImageView;
+    destroy_sampler = VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroySampler;
+    VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroyImageView = [](VkDevice device, VkImageView view, const VkAllocationCallbacks *callbacks) VKAPI_ATTR {
+        renderer::vulkan::descriptor_handles.destroyed(reinterpret_cast<uint64_t>(view));
+        destroy_view(device, view, callbacks);
+    };
+    VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroySampler = [](VkDevice device, VkSampler sampler, const VkAllocationCallbacks *callbacks) VKAPI_ATTR {
+        renderer::vulkan::descriptor_handles.destroyed(reinterpret_cast<uint64_t>(sampler));
+        destroy_sampler(device, sampler, callbacks);
+    };
+}
+
 static uint32_t instance_api_version(const vk::detail::DispatchLoaderDynamic &dispatch) {
     uint32_t version = VK_API_VERSION_1_0;
     if (!dispatch.vkEnumerateInstanceVersion || dispatch.vkEnumerateInstanceVersion(&version) != VK_SUCCESS)
@@ -226,11 +242,11 @@ static bool detect_patch_bcn(bool *support_dxt) {
         void *function_to_patch = reinterpret_cast<void *>(patch_dispatch.vkGetInstanceProcAddr(instance.get(), "vkGetPhysicalDeviceFormatProperties"));
         if (patch_bcn_once(function_to_patch)) {
             LOG_INFO("Applied BCeNabler patch");
+            *support_dxt = true;
         } else {
-            LOG_INFO("Failed to apply BCeNabler");
-            return false;
+            // the driver works without it, compressed textures are decoded then
+            LOG_WARN("Failed to apply BCeNabler");
         }
-        *support_dxt = true;
     } else if (type == ADRENOTOOLS_BCN_BLOB) {
         LOG_INFO("BCeNabler skipped, blob BCN support is present");
         *support_dxt = true;
@@ -692,6 +708,8 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         // use these features (because they are used by the vita GPU) if they are available
         vk::PhysicalDeviceFeatures enabled_features{
             .independentBlend = physical_device_features.independentBlend,
+            // programs that blend by themselves (shader/fetch_blend.h)
+            .dualSrcBlend = physical_device_features.dualSrcBlend,
             // per-sample framebuffer fetch of multisampled scenes (B140)
             .sampleRateShading = physical_device_features.sampleRateShading,
             // depth range tier ClampClipDistance (gpu_caps.h DepthRangePath)
@@ -1126,6 +1144,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         const vk::FormatFeatureFlags raw_u16_feats = physical_device.getFormatProperties(vk::Format::eR16G16B16A16Uint).optimalTilingFeatures;
         const bool raw_u16_supported = (raw_u16_feats & vk::FormatFeatureFlagBits::eStorageImage)
             && (raw_u16_feats & vk::FormatFeatureFlagBits::eColorAttachment);
+        dual_source_blend = physical_device_features.dualSrcBlend && physical_device_properties.limits.maxFragmentDualSrcAttachments >= 1;
         features.preserve_f16_nan_as_u16 = static_cast<bool>(physical_device_features.independentBlend) && raw_u16_supported;
         if (physical_device_features.independentBlend && !raw_u16_supported)
             LOG_WARN("Disabling preserve_f16_nan_as_u16: R16G16B16A16Uint lacks storage/color-attachment support (features 0x{:X})", static_cast<uint32_t>(raw_u16_feats));
@@ -1251,6 +1270,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             device = physical_device.createDevice(device_info.get());
         }
         VULKAN_HPP_DEFAULT_DISPATCHER.init(device);
+        watch_destroyed_handles();
         if (use_vertex_input_dynamic_state && !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetVertexInputEXT) {
             LOG_WARN("Disabling vertex_input_dynamic_state: vkCmdSetVertexInputEXT function pointer unavailable");
             use_vertex_input_dynamic_state = false;
@@ -1384,19 +1404,36 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
     }
 
     // create the frame objects
-    for (int i = 0; i < MAX_FRAMES_RENDERING; i++) {
-        FrameObject &frame = frames[i];
-
-        vk::CommandPoolCreateInfo pool_info{
+    const auto create_frame_commands = [&](FrameCommands &commands) {
+        // everything recorded lives for one frame, and only whole pools are reset
+        const vk::CommandPoolCreateInfo pool_info{
+            .flags = vk::CommandPoolCreateFlagBits::eTransient,
             .queueFamilyIndex = general_family_index
         };
-
-        frame.render_pool = device.createCommandPool(pool_info);
-        pool_info.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer;
-        frame.prerender_pool = device.createCommandPool(pool_info);
-
+        commands.render_pool = device.createCommandPool(pool_info);
+        commands.prerender_pool = device.createCommandPool(pool_info);
+    };
+    for (FrameObject &frame : frames) {
+        create_frame_commands(frame);
         frame.destroy_queue.init(device);
     }
+    std::vector<FrameCommands> spare_commands(1);
+    create_frame_commands(spare_commands[0]);
+    // an exception must not leave the thread: it ends the session with a message, like one of the render thread
+    const auto reset_commands = [this](FrameCommands &commands) {
+        try {
+            reset_frame_commands(device, commands);
+        } catch (const vk::DeviceLostError &e) {
+            signal_fatal_error(std::string("command pools: ") + e.what(), true);
+        } catch (const std::exception &e) {
+            signal_fatal_error(std::string("command pools: ") + e.what());
+        }
+    };
+    frame_commands.start(reset_commands, std::move(spare_commands), [] {
+#ifdef __ANDROID__
+        pthread_setname_np(pthread_self(), "ecv-cmd-reset");
+#endif
+    });
 
     if (!screen_renderer.setup())
         return false;
@@ -1795,6 +1832,7 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     select_mapping_method(*this, cfg);
 
     features.enable_memory_mapping = mapping_method != MappingMethod::Disabled;
+    features.draw_constants = features.enable_memory_mapping && !gpu_forced.memory_constants;
 
 #if defined(__linux__) && !defined(__ANDROID__) // According to my tests (Macdu), mprotect on buffers (mapped with external memory host) only works with Nvidia drivers
     surface_cache.can_mprotect_mapped_memory = mapping_method == MappingMethod::DoubleBuffer
@@ -1992,9 +2030,9 @@ void VKState::cleanup() {
         frames[i].rendered_fences.clear();
         frames[i].rendered_timeline_value = 0;
         for (auto &descriptor : frames[i].vert_descriptors)
-            release_descriptor_sets(descriptor);
+            descriptor.clear();
         for (auto &descriptor : frames[i].frag_descriptors)
-            release_descriptor_sets(descriptor);
+            descriptor.clear();
         release_descriptor_sets(frames[i].color_descriptor);
     }
 
@@ -2051,14 +2089,13 @@ void VKState::cleanup() {
 
     for (int i = 0; i < MAX_FRAMES_RENDERING; i++) {
         device.destroy(frames[i].render_pool);
-        frames[i].render_pool = nullptr;
         device.destroy(frames[i].prerender_pool);
-        frames[i].prerender_pool = nullptr;
-        // these went with their pools
-        frames[i].scene_cmds.clear();
-        frames[i].secondary_cmds.clear();
-        frames[i].split_cmds.clear();
-        frames[i].scene_cursor = frames[i].secondary_cursor = frames[i].split_cursor = 0;
+        // the command buffers go with their pools
+        static_cast<FrameCommands &>(frames[i]) = {};
+    }
+    for (const FrameCommands &commands : frame_commands.stop()) {
+        device.destroy(commands.render_pool);
+        device.destroy(commands.prerender_pool);
     }
 
     device.destroy(general_command_pool);
@@ -2340,6 +2377,7 @@ uint32_t VKState::get_features_mask() {
             bool preserve_float_nan : 1;
             bool half_arithmetic : 1;
             bool preserve_half_nan : 1;
+            bool draw_constants : 1;
         };
         uint32_t value;
     } features_mask;
@@ -2362,6 +2400,7 @@ uint32_t VKState::get_features_mask() {
     features_mask.preserve_float_nan = features.preserve_float_nan;
     features_mask.half_arithmetic = features.half_arithmetic;
     features_mask.preserve_half_nan = features.preserve_half_nan;
+    features_mask.draw_constants = features.draw_constants;
 
     return features_mask.value;
 }
@@ -2404,7 +2443,7 @@ void VKState::set_screen_filter(const std::string_view &filter) {
 #endif
 
 bool VKState::map_memory_page_table_fallback(MemState &mem, Ptr<void> address, uint32_t size) {
-    constexpr vk::BufferUsageFlags mapped_memory_flags = vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst;
+    constexpr vk::BufferUsageFlags mapped_memory_flags = vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc;
     vkutil::Buffer buffer(size + KiB(4));
     constexpr vma::AllocationCreateInfo memory_mapped_alloc = {
         .flags = vma::AllocationCreateFlagBits::eMapped | vma::AllocationCreateFlagBits::eHostAccessRandom,
@@ -2442,7 +2481,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
     // the address should be 4K aligned
     assert((address.address() & 4095) == 0);
     LOG_INFO("map_memory: addr 0x{:X} size 0x{:X} method {}", address.address(), size, static_cast<int>(mapping_method));
-    constexpr vk::BufferUsageFlags mapped_memory_flags = vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst;
+    constexpr vk::BufferUsageFlags mapped_memory_flags = vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc;
 
     switch (mapping_method) {
     case MappingMethod::NativeBuffer: {
@@ -2689,11 +2728,7 @@ bool VKState::reset_frame_runtime_for_restore(std::string &error) {
         reset_frame_runtime_after_idle(frames,
             [](FrameObject &frame) { frame.destroy_queue.destroy_objects(); },
             [&](FrameObject &frame) {
-                device.resetCommandPool(frame.prerender_pool);
-                device.resetCommandPool(frame.render_pool);
-                frame.scene_cursor = 0;
-                frame.secondary_cursor = 0;
-                frame.split_cursor = 0;
+                reset_frame_commands(device, frame);
             });
         current_frame_idx = 1;
         frame_epoch = 1;

@@ -5,8 +5,16 @@
 
 #include "dynarmic/backend/arm64/emit_arm64_memory.h"
 
+#include <algorithm>
+#include <array>
+#include <initializer_list>
 #include <optional>
 #include <utility>
+
+#if defined(__linux__)
+#    include <asm/hwcap.h>
+#    include <sys/auxv.h>
+#endif
 
 #include <mcl/bit_cast.hpp>
 #include <oaknut/oaknut.hpp>
@@ -245,7 +253,7 @@ std::pair<oaknut::XReg, oaknut::XReg> InlinePageTableEmitVAddrLookup(oaknut::Cod
 }
 
 template<std::size_t bitsize>
-CodePtr EmitMemoryLdr(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg Xbase, oaknut::XReg Xoffset, bool ordered, bool extend32 = false) {
+CodePtr EmitMemoryLdr(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg Xbase, oaknut::XReg Xoffset, bool ordered, bool extend32 = false, bool sign = false) {
     const auto index_ext = extend32 ? oaknut::IndexExt::UXTW : oaknut::IndexExt::LSL;
     const auto add_ext = extend32 ? oaknut::AddSubExt::UXTW : oaknut::AddSubExt::LSL;
     const auto Roffset = extend32 ? oaknut::RReg{Xoffset.toW()} : oaknut::RReg{Xoffset};
@@ -282,10 +290,10 @@ CodePtr EmitMemoryLdr(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg X
 
         switch (bitsize) {
         case 8:
-            code.LDRB(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext);
+            sign ? code.LDRSB(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext) : code.LDRB(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext);
             break;
         case 16:
-            code.LDRH(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext);
+            sign ? code.LDRSH(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext) : code.LDRH(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext);
             break;
         case 32:
             code.LDR(oaknut::WReg{value_idx}, Xbase, Roffset, index_ext);
@@ -518,7 +526,7 @@ std::pair<oaknut::XReg, oaknut::XReg> FastmemEmitVAddrLookup(oaknut::CodeGenerat
 
 // The access at a host pointer (guest_pointers.h)
 template<size_t bitsize, bool load, bool vec>
-CodePtr EmitPointerAccess(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg Xpointer, s32 offset) {
+CodePtr EmitPointerAccess(oaknut::CodeGenerator& code, int value_idx, oaknut::XReg Xpointer, s32 offset, bool sign = false) {
     const CodePtr fastmem_location = code.xptr<CodePtr>();
     static_assert(bitsize != 128 || vec);
     {
@@ -530,6 +538,8 @@ CodePtr EmitPointerAccess(oaknut::CodeGenerator& code, int value_idx, oaknut::XR
         } else {
             instruction |= (static_cast<u32>(offset) & 0x1FF) << 12;
         }
+        // LDRSB, LDRSH to a W register
+        instruction |= sign ? 1u << 23 : 0;
         code.dw(instruction);
     }
     return fastmem_location;
@@ -605,10 +615,11 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
 
     const auto [Xbase, Xoffset] = FastmemEmitVAddrLookup<bitsize>(code, ctx, Xaddr, fallback);
     const s32* const pointer_offset = ctx.guest_pointers.OffsetOf(inst);
-    const auto fastmem_location = pointer_offset ? EmitPointerAccess<bitsize, true, false>(code, Rvalue->index(), EmitPointerOf(code, ctx, inst, Xaddr), *pointer_offset)
-                                                 : EmitMemoryLdr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered, ShouldExt32(ctx));
+    const bool sign = ctx.SignedRead(inst);
+    const auto fastmem_location = pointer_offset ? EmitPointerAccess<bitsize, true, false>(code, Rvalue->index(), EmitPointerOf(code, ctx, inst, Xaddr), *pointer_offset, sign)
+                                                 : EmitMemoryLdr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered, ShouldExt32(ctx), sign);
 
-    ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, pointer_offset, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, fallback, end, fastmem_location] {
+    ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, pointer_offset, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, sign, fallback, end, fastmem_location] {
         ctx.ebi.fastmem_patch_info.emplace_back(
             fastmem_location - ctx.ebi.entry_point,
             FastmemPatchInfo{
@@ -627,6 +638,8 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
         }
         if constexpr (bitsize == 128) {
             code.MOV(Rvalue.B16(), Q0.B16());
+        } else if (bitsize <= 16 && sign) {
+            code.SBFX(Rvalue.toW(), Wscratch0, 0, bitsize);
         } else {
             code.MOV(Rvalue.toX(), Xscratch0);
         }
@@ -1002,6 +1015,124 @@ static void AddExclusivePatchInfo(oaknut::CodeGenerator& code, EmitContext& ctx,
             },
             .recompile = ctx.conf.recompile_on_fastmem_failure,
         });
+}
+
+static bool KernelSendsEvents() {
+#if defined(__linux__)
+    static const bool sends = (getauxval(AT_HWCAP) & HWCAP_EVTSTRM) != 0;
+    return sends;
+#else
+    return false;
+#endif
+}
+
+static const IR::Inst* Behind(const IR::Value& value, std::initializer_list<IR::Opcode> skipped) {
+    const IR::Inst* inst = value.IsImmediate() ? nullptr : value.GetInst();
+    while (inst && std::find(skipped.begin(), skipped.end(), inst->GetOpcode()) != skipped.end()) {
+        inst = inst->GetArg(0).IsImmediate() ? nullptr : inst->GetArg(0).GetInst();
+    }
+    return inst;
+}
+
+std::optional<WaitedLoad> FindWaitedLoad(EmitContext& ctx) {
+    if (!ExclusiveInCode(ctx) || !KernelSendsEvents()) {
+        return std::nullopt;
+    }
+    const IR::Inst* load = nullptr;
+    std::array<const IR::Inst*, guest_register_count> holds{};  // what the registers get in the end
+    u32 read = 0, written = 0;
+    for (const IR::Inst& inst : ctx.block) {
+        switch (inst.GetOpcode()) {
+        case IR::Opcode::A32GetRegister:
+            read |= 1u << static_cast<u32>(inst.GetArg(0).GetA32RegRef());
+            break;
+        case IR::Opcode::A32SetRegister:
+            written |= 1u << static_cast<u32>(inst.GetArg(0).GetA32RegRef());
+            if (const size_t reg = static_cast<size_t>(inst.GetArg(0).GetA32RegRef()); reg < holds.size()) {
+                holds[reg] = Behind(inst.GetArg(1), {IR::Opcode::Identity, IR::Opcode::ZeroExtendByteToWord, IR::Opcode::ZeroExtendHalfToWord});
+            }
+            break;
+        case IR::Opcode::A32SetCpsrNZCV:
+        case IR::Opcode::A32SetCpsrNZ:
+        case IR::Opcode::A32SetCpsrNZC:
+        case IR::Opcode::A32SetCheckBit:  // a comparison with zero that went into the branch
+            break;
+        case IR::Opcode::A32ExclusiveReadMemory32:
+        case IR::Opcode::A32ReadMemory8:
+        case IR::Opcode::A32ReadMemory16:
+        case IR::Opcode::A32ReadMemory32:
+            if (load) {
+                return std::nullopt;
+            }
+            load = &inst;
+            break;
+        default:
+            if (inst.IsMemoryReadOrWrite() || inst.MayHaveSideEffects() || inst.ReadsFromCPSR()) {
+                return std::nullopt;
+            }
+            break;
+        }
+    }
+    // (a register that comes in and is changed: the next round is another one)
+    if (!load || (read & written) != 0) {
+        return std::nullopt;
+    }
+    WaitedLoad waited{.load = load};
+    if (load->GetOpcode() == IR::Opcode::A32ExclusiveReadMemory32) {
+        return waited;
+    }
+    const IR::Inst* address = Behind(load->GetArg(1), {IR::Opcode::Identity});
+    if (address && address->GetOpcode() == IR::Opcode::Add32 && address->GetArg(1).IsImmediate() && address->GetArg(2).IsImmediate()) {
+        waited.offset = address->GetArg(1).GetU32() + (address->GetArg(2).GetU1() ? 1 : 0);
+        address = Behind(address->GetArg(0), {IR::Opcode::Identity});
+    }
+    const auto value = std::find(holds.begin(), holds.end(), load);
+    if (!address || address->GetOpcode() != IR::Opcode::A32GetRegister || waited.offset > 0xFFF || value == holds.end()) {
+        return std::nullopt;
+    }
+    waited.address_register = static_cast<int>(address->GetArg(0).GetA32RegRef());
+    waited.value_register = static_cast<int>(value - holds.begin());
+    return waited.address_register < guest_register_count ? std::optional{waited} : std::nullopt;
+}
+
+void EmitWaitForChange(oaknut::CodeGenerator& code, EmitContext& ctx, const WaitedLoad& waited) {
+    const auto marker = ShouldFastmem(ctx, const_cast<IR::Inst*>(waited.load));
+    if (!marker) {
+        return;
+    }
+    const size_t reservation = ctx.conf.state_exclusive_offset;
+    SharedLabel again = GenSharedLabel();
+    oaknut::WReg Wknown = Wscratch1;
+    if (waited.address_register < 0) {
+        code.LDR(Wscratch0, Xstate, reservation);
+        code.LDR(Wscratch1, Xstate, reservation + reservation_value);
+    } else {
+        code.ADD(Wscratch0, oaknut::WReg{HostRegisterOfGuest(waited.address_register)}, waited.offset);
+        Wknown = oaknut::WReg{HostRegisterOfGuest(waited.value_register)};
+    }
+    // an exclusive load has to be aligned, a plain one of the guest does not
+    const auto opcode = waited.load->GetOpcode();
+    if (opcode == IR::Opcode::A32ReadMemory32) {
+        code.TBNZ(Wscratch0, 1, *again);
+    }
+    if (opcode == IR::Opcode::A32ReadMemory32 || opcode == IR::Opcode::A32ReadMemory16) {
+        code.TBNZ(Wscratch0, 0, *again);
+    }
+    code.ADD(Xscratch0, Xfastmem, Xscratch0);
+    const auto access = code.xptr<CodePtr>();
+    // from here on a store of anybody to the memory is an event
+    if (opcode == IR::Opcode::A32ReadMemory8) {
+        code.LDAXRB(Wscratch0, Xscratch0);
+    } else if (opcode == IR::Opcode::A32ReadMemory16) {
+        code.LDAXRH(Wscratch0, Xscratch0);
+    } else {
+        code.LDAXR(Wscratch0, Xscratch0);
+    }
+    code.EOR(Wscratch0, Wscratch0, Wknown);
+    code.CBNZ(Wscratch0, *again);
+    code.WFE();
+    AddExclusivePatchInfo(code, ctx, *marker, access);
+    code.l(*again);
 }
 
 template<size_t bitsize>

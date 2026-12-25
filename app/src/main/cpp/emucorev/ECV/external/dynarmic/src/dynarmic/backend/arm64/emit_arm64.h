@@ -56,6 +56,10 @@ enum class LinkTarget {
     CallDispatcher,  // the same with BL: the call behind it returns to the next instruction
     DispatchTo,      // W0: guest address with the T bit, W1: upper half of its location without the T flag. The state need not know them.
     CallDispatchTo,
+    DispatchInMode0,  // W0: guest address with the T bit, of code in one of CodeTable::modes
+    DispatchInMode1,
+    CallDispatchInMode0,
+    CallDispatchInMode1,
     ReturnFromRunCode,
     ReadMemory8,
     ReadMemory16,
@@ -192,8 +196,11 @@ struct EmitConfig {
     size_t state_exclusive_offset;  // VersionedMonitor::Reservation
     size_t state_exclusive_counters_offset;
 
-    // A32 specific
-    std::array<std::shared_ptr<A32::Coprocessor>, 16> coprocessors{};
+    size_t state_coprocessor_data_offset;
+
+    // A32 specific: those of the thread the code is made for. Its words are found through the state by the others (UserConfig::coprocessor_data).
+    const std::array<std::shared_ptr<A32::Coprocessor>, 16>* coprocessors = nullptr;
+    const void* coprocessor_data = nullptr;
 
     // Debugging
     bool very_verbose_debugging_output;

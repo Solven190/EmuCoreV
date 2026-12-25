@@ -10,8 +10,10 @@
 #pragma once
 
 // vkutil.h defines the vulkan.hpp configuration (no constructors, no prototypes) and then includes this header back (pragma once)
+#include <vkutil/few.h>
 #include <vkutil/vkutil.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -88,6 +90,12 @@ inline LoadChoice derive_load(Content c, bool wants_content) {
 // (every texel of the area still equals the clear value, nothing has to be read), an Invalidated one is not loaded, everything else is LOADed.
 // Declared after State below (needs the type).
 
+// Names what an image or buffer holds: every write gets one of its own, so a copy that remembers it knows whether it is still up to date
+inline uint64_t new_content_id() {
+    static std::atomic<uint64_t> last{ 0 };
+    return last.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
 // Tracked state of one image or buffer (all subresources are tracked together).
 struct State {
     vk::ImageLayout layout = vk::ImageLayout::eUndefined; // images only
@@ -101,6 +109,8 @@ struct State {
     ClearValue cleared_to{};
     // dirty-rect coverage: while content == Cleared, the region that passes have written since (everything outside still equals cleared_to)
     IRect dirty{};
+    uint64_t content_id = 0; // new_content_id() of the last write, 0: not written yet
+    bool store_dropped = false; // a pass did not store it: the memory may hold anything, whatever `content` says about what a pass has to load
     uint32_t epoch = 0; // submit epoch of the last use (diagnostics: a hazard across epochs is an inter-submit hazard)
     const char *name = nullptr; // static string for logs, optional
 
@@ -126,6 +136,15 @@ inline void keep_cleared_after_pass_begin(State &st, const State &before, const 
     st.cleared_to = before.cleared_to;
     st.dirty = before.dirty;
     st.dirty.add(written);
+}
+
+// The part of `area` a pass has to cover when nothing outside `written` changes: whole tiles and compression blocks of every GPU we know
+// (32 pixels), so that no tile is touched in part. All of `area` when nothing is known to be written.
+inline IRect pass_area_for(const IRect &area, const IRect &written) {
+    constexpr int32_t block = 32;
+    const IRect cover{ std::max(area.x0, written.x0 & ~(block - 1)), std::max(area.y0, written.y0 & ~(block - 1)),
+        std::min(area.x1, (written.x1 + block - 1) & ~(block - 1)), std::min(area.y1, (written.y1 + block - 1) & ~(block - 1)) };
+    return written.empty() || cover.empty() ? area : cover;
 }
 
 struct Barrier {
@@ -198,6 +217,8 @@ inline UseResult track(State &st, Stage stage, Access access, vk::ImageLayout ne
         st.content = Content::Dirty;
     else if (discard && layout_change)
         st.content = Content::Invalidated;
+    if (is_write || (discard && layout_change))
+        st.content_id = new_content_id();
 
     // ---- state update ----
     if (layout_change) {
@@ -249,6 +270,7 @@ inline UseResult track_pass_begin(State &st, const PassCoverage &cov, Barrier &o
     // an Undefined initial layout never mismatches: the pass takes whatever layout is there and discards it
     const vk::ImageLayout want = pass_discards ? st.layout : cov.initial_layout;
     UseResult r = track(probe, cov.dst_stages, cov.dst_access, want, false, need);
+    st.content_id = probe.content_id;
     if (!r.barrier)
         return UseResult{ r.hazard, false };
     const bool layout_ok = st.layout == want;
@@ -288,26 +310,39 @@ struct Config {
 };
 Config &config();
 
+// Nearly all of it is counted by the render thread, thousands of times per frame. An addition that is lost when two threads count at once is
+// cheaper than a locked one every time.
+class Counter {
+public:
+    Counter(uint64_t start = 0)
+        : value(start) {}
+    void operator+=(uint64_t n) { value.store(load() + n, std::memory_order_relaxed); }
+    void operator++(int) { *this += 1; }
+    uint64_t load() const { return value.load(std::memory_order_relaxed); }
+
+private:
+    std::atomic<uint64_t> value;
+};
 struct Stats {
-    std::atomic<uint64_t> uses{ 0 }; // tracked uses
-    std::atomic<uint64_t> elided{ 0 }; // uses that needed no barrier
-    std::atomic<uint64_t> image_barriers{ 0 }, buffer_barriers{ 0 }, global_barriers{ 0 };
-    std::atomic<uint64_t> full_barrier{ 0 }; // flushes widened to ALL_COMMANDS by the oracle fallback
-    std::atomic<uint64_t> flushes{ 0 }, api_calls{ 0 }, merged{ 0 };
-    std::atomic<uint64_t> raw{ 0 }, war{ 0 }, waw{ 0 }, layout{ 0 }, init{ 0 };
-    std::atomic<uint64_t> feedback_reads{ 0 }; // samples of the attachment being rendered (feedback loop): covered by the self-dependency, not a hazard
-    std::atomic<uint64_t> unsynced_raw{ 0 }, unsynced_layout{ 0 }, unsynced_other{ 0 };
-    std::atomic<uint64_t> unsynced_in_pass{ 0 }; // uses that needed a barrier but happened inside a render pass
-    std::atomic<uint64_t> pass_covered{ 0 }, pass_explicit{ 0 };
+    Counter uses{ 0 }; // tracked uses
+    Counter elided{ 0 }; // uses that needed no barrier
+    Counter image_barriers{ 0 }, buffer_barriers{ 0 }, global_barriers{ 0 };
+    Counter full_barrier{ 0 }; // flushes widened to ALL_COMMANDS by the oracle fallback
+    Counter flushes{ 0 }, api_calls{ 0 }, merged{ 0 };
+    Counter raw{ 0 }, war{ 0 }, waw{ 0 }, layout{ 0 }, init{ 0 };
+    Counter feedback_reads{ 0 }; // samples of the attachment being rendered (feedback loop): covered by the self-dependency, not a hazard
+    Counter unsynced_raw{ 0 }, unsynced_layout{ 0 }, unsynced_other{ 0 };
+    Counter unsynced_in_pass{ 0 }; // uses that needed a barrier but happened inside a render pass
+    Counter pass_covered{ 0 }, pass_explicit{ 0 };
     // load/store look-ahead statistics (docs/gpu-sync-tracker.md section 9): scenes, scenes whose depth has no guest surface behind it,
     // scenes whose pass started more than once, and the intersection. unbacked && !restarted = scenes whose depth store was dead.
     // attachments the pass was going to LOAD that the content state turned into CLEAR / DONT_CARE (dynamic rendering path)
-    std::atomic<uint64_t> loads_to_clear{ 0 }, loads_to_dontcare{ 0 }, loads_kept{ 0 };
-    std::atomic<uint64_t> passes_elided{ 0 }; // empty pass instances (no draw, clear or query, loads what it stores) that were not emitted
-    std::atomic<uint64_t> loads_retired{ 0 }; // attachment loads removed because a full-area clear precedes the first draw of the instance
-    std::atomic<uint64_t> depth_stores_dropped{ 0 }; // pass instances that did not store their (dead) depth
-    std::atomic<uint64_t> scenes{ 0 }, scenes_depth_unbacked{ 0 }, scenes_restarted{ 0 }, scenes_unbacked_restarted{ 0 };
-    std::atomic<uint64_t> validation_hazards{ 0 }, validation_errors{ 0 }; // from VK_LAYER_KHRONOS_validation (debug)
+    Counter loads_to_clear{ 0 }, loads_to_dontcare{ 0 }, loads_kept{ 0 };
+    Counter passes_elided{ 0 }; // empty pass instances (no draw, clear or query, loads what it stores) that were not emitted
+    Counter loads_retired{ 0 }; // attachment loads removed because a full-area clear precedes the first draw of the instance
+    Counter depth_stores_dropped{ 0 }; // pass instances that did not store their (dead) depth
+    Counter scenes{ 0 }, scenes_depth_unbacked{ 0 }, scenes_restarted{ 0 }, scenes_unbacked_restarted{ 0 };
+    Counter validation_hazards{ 0 }, validation_errors{ 0 }; // from VK_LAYER_KHRONOS_validation (debug)
 };
 Stats &stats();
 
@@ -376,8 +411,8 @@ private:
         Barrier b;
         vk::Buffer buffer;
     };
-    std::vector<ImageEntry> images;
-    std::vector<BufferEntry> buffers;
+    Few<ImageEntry, 4> images;
+    Few<BufferEntry, 2> buffers;
     Barrier global_b;
     bool has_global = false;
     bool by_region = false;

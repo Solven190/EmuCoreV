@@ -291,6 +291,27 @@ bool Inst::WritesToFPSRCumulativeExceptionBits() const {
 
 bool Inst::ReadsFromAndWritesToFPSRCumulativeExceptionBits() const {
     switch (op) {
+    case Opcode::FPMulX32:
+    case Opcode::FPMulX64:
+    case Opcode::FPDoubleToFixedS16:
+    case Opcode::FPDoubleToFixedU16:
+    case Opcode::FPHalfToFixedS16:
+    case Opcode::FPHalfToFixedU16:
+    case Opcode::FPSingleToFixedS16:
+    case Opcode::FPSingleToFixedU16:
+    case Opcode::FPVectorFromHalf32:
+    case Opcode::FPVectorMax32:
+    case Opcode::FPVectorMax64:
+    case Opcode::FPVectorMaxNumeric32:
+    case Opcode::FPVectorMaxNumeric64:
+    case Opcode::FPVectorMin32:
+    case Opcode::FPVectorMin64:
+    case Opcode::FPVectorMinNumeric32:
+    case Opcode::FPVectorMinNumeric64:
+    case Opcode::FPVectorMulElement32:
+    case Opcode::FPVectorMulX32:
+    case Opcode::FPVectorMulX64:
+    case Opcode::FPVectorToHalf32:
     case Opcode::FPAdd32:
     case Opcode::FPAdd64:
     case Opcode::FPCompare32:
@@ -658,6 +679,10 @@ void Inst::ReplaceUsesWith(Value replacement) {
 
     op = Opcode::Identity;
 
+    // Straight to the value: through a chain of replaced instructions every later question would walk the whole of it
+    while (replacement.IsIdentity()) {
+        replacement = replacement.GetInst()->GetArg(0);
+    }
     if (!replacement.IsImmediate()) {
         Use(replacement);
     }

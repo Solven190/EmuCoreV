@@ -18,9 +18,11 @@
 #pragma once
 
 #include <features/state.h>
+#include <renderer/android_adpf.h>
 #include <renderer/commands.h>
 #include <renderer/frame_host.h>
 #include <renderer/performance_stats.h>
+#include <renderer/repeat_pace.h>
 #include <renderer/snapshot_gate.h>
 #include <renderer/finish.h>
 #include <renderer/first_present.h>
@@ -99,6 +101,11 @@ struct State {
     std::vector<CommandList> snapshot_pending_batches;
     std::condition_variable command_finish_one;
     std::mutex command_finish_one_mutex;
+    // The work given to the renderer up to the last finish() that had nothing else come in between: as long as there is no more of it, the
+    // renderer is still finished (guarded by finished_mutex)
+    std::mutex finished_mutex;
+    uint64_t finished_commands = ~uint64_t(0);
+    uint64_t finished_requests = ~uint64_t(0);
     std::mutex finish_operations_mutex;
     std::map<uint64_t, std::shared_ptr<FinishOperation>> finish_operations;
     uint64_t next_finish_id = 1;
@@ -133,7 +140,7 @@ struct State {
     inline static std::atomic<uint64_t> next_identity{ 1 };
     const uint64_t identity = next_identity.fetch_add(1, std::memory_order_relaxed);
 
-    bool should_display;
+    std::atomic<bool> should_display{ false }; // a picture of the game waits to be shown
     // From threads other than the render thread: also ends its wait for the next batch.
     void request_display() {
         should_display = true;
@@ -143,7 +150,13 @@ struct State {
     // and is always sent from GPU completion, whatever the high accuracy option says (scene syncs are the fast ones)
     bool transfer_signal_pending = false;
 
-    std::atomic<bool> async_flip_requested{ false };
+    adpf::GpuBusyTime gpu_busy; // for the hints to the system
+    // the picture once more, for what lies on top of it; from any thread
+    RepeatPace repeat_pace;
+    void request_repeat() {
+        repeat_pace.request();
+        command_buffer_queue.wake();
+    }
     std::atomic<int> pending_vsync{ -1 };
     enum class RenderTaskPhase { Idle, Pending, Running, Finished };
     std::mutex render_task_mutex;

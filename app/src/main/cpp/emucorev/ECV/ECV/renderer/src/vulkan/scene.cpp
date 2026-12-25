@@ -19,6 +19,7 @@
 #include <renderer/vulkan/functions.h>
 
 #include <algorithm>
+#include <bit>
 #include <xxhash.h>
 #include <array>
 #include <cmath>
@@ -38,6 +39,7 @@
 #include <renderer/vulkan/uniform_slack.h>
 #include <renderer/vulkan/vertex_stream.h>
 #include <shader/fetch_lift.h>
+#include <shader/hint_use.h>
 #include <shader/spirv_recompiler.h>
 #include <shader/uniform_block.h>
 #include <shader/vertex_pull.h>
@@ -52,6 +54,10 @@
 #endif
 #if ECV_LAB_PROF
 #include <ecv_prof.h>
+#endif
+
+#if ECV_ORACLE && defined(__ANDROID__)
+#include <android/log.h>
 #endif
 
 namespace renderer::vulkan {
@@ -88,6 +94,75 @@ static void copy_uniform_slack(VKContext &context, MemState &mem, const Address 
     std::memcpy(mirror + copy_range->offset, guest + copy_range->offset, static_cast<size_t>(copy_range->size));
 }
 
+static bool written_by_shader(const VKContext &context, const Address address, const uint32_t size) {
+    return std::any_of(context.stored_spans.begin(), context.stored_spans.end(), [&](const GuestSpan &span) {
+        return address < span.end && static_cast<uint64_t>(address) + size > span.start;
+    });
+}
+
+static void note_shader_stores(VKContext &context, const Address address, const uint32_t size) {
+    GuestSpan span{ address, static_cast<uint64_t>(address) + size };
+    if (std::any_of(context.stored_spans.begin(), context.stored_spans.end(), [&](const GuestSpan &known) { return known.start <= span.start && known.end >= span.end; }))
+        return;
+    // one span for everything that touches it
+    std::erase_if(context.stored_spans, [&](const GuestSpan &known) {
+        if (known.end < span.start || known.start > span.end)
+            return false;
+        span = { std::min(known.start, span.start), std::max(known.end, span.end) };
+        return true;
+    });
+    context.stored_spans.push_back(span);
+}
+
+// The part of a uniform buffer that the draw brings to its program (shader/draw_constants.h) goes into the info block
+template <typename Block>
+static void take_draw_constants(VKContext &context, MemState &mem, Block &block, const bool vertex_shader, const int block_num, const shader::DrawConstants::Part &part, const Address data, const bool gpu_written) {
+    // the program drops the two low bits of the addresses it computes
+    const uint64_t from = static_cast<uint64_t>(data & ~3u) + part.from;
+    const std::optional<GuestSpan> span = context.state.mapping_span_at(data);
+    const uint32_t size = span && from < span->end ? static_cast<uint32_t>(std::min<uint64_t>(part.size, span->end - from)) : 0;
+    if (size != 0) {
+        block.set_constants(part.offset, Ptr<const uint8_t>(static_cast<Address>(from)).get(mem), size);
+        if (gpu_written)
+            context.gpu_constants.push_back({ vertex_shader, static_cast<Address>(from), size, part.offset });
+    }
+    block.clear_constants(part.offset + size, part.size - size);
+    context.constants_set[vertex_shader ? 0 : 1] |= 1u << block_num;
+}
+
+// The constants of the draw are complete: the parts of buffers the game never set are zero
+template <typename Block>
+static void finish_draw_constants(VKContext &context, Block &block, const bool vertex_shader, const shader::DrawConstants &constants) {
+    if (constants.size != 0) {
+        for (size_t i = 0; i < constants.parts.size(); i++) {
+            if (constants.parts[i].size != 0 && !(context.constants_set[vertex_shader ? 0 : 1] & (1u << i)))
+                block.clear_constants(constants.parts[i].offset, constants.parts[i].size);
+        }
+    }
+    block.set_constants_size(constants.size);
+}
+
+// What the GPU wrote itself is only in the mapping: it copies it into the block of this draw. True: the block differs from what the CPU knows
+static bool copy_gpu_constants(VKContext &context, const vkutil::HostRingBuffer &ring, const bool vertex_shader, const uint32_t constants_offset) {
+    if (std::none_of(context.gpu_constants.begin(), context.gpu_constants.end(), [&](const VKContext::GpuConstants &part) { return part.vertex_shader == vertex_shader; }))
+        return false;
+    vkutil::sync::Batch before;
+    before.global(vkutil::sync::S::eAllCommands, vkutil::sync::A::eMemoryWrite, vkutil::sync::S::eTransfer, vkutil::sync::A::eTransferRead);
+    before.flush(context.prerender_cmd);
+    for (const VKContext::GpuConstants &part : context.gpu_constants) {
+        if (part.vertex_shader != vertex_shader)
+            continue;
+        const auto [buffer, offset] = context.state.get_matching_mapping(Ptr<void>(part.address));
+        if (buffer)
+            context.prerender_cmd.copyBuffer(buffer, ring.handle(), vk::BufferCopy{ .srcOffset = offset, .dstOffset = ring.data_offset + constants_offset + part.offset, .size = part.size });
+    }
+    vkutil::sync::Batch after;
+    after.global(vkutil::sync::S::eTransfer, vkutil::sync::A::eTransferWrite,
+        vertex_shader ? vkutil::sync::S::eVertexShader : vkutil::sync::S::eFragmentShader, vkutil::sync::A::eUniformRead);
+    after.flush(context.prerender_cmd);
+    return true;
+}
+
 void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *program, const bool vertex_shader, const int block_num, const int size, Ptr<uint8_t> data) {
     auto offset = program->uniform_buffer_data_offsets.at(block_num);
     if (offset == static_cast<std::uint32_t>(-1)) {
@@ -103,6 +178,24 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
 #endif
     if (context.state.features.enable_memory_mapping) {
         const bool aliases_surface = context.state.surface_cache.sync_surface_for_gpu_read(data.address(), data_size_upload);
+        const bool shader_written = !context.stored_spans.empty() && written_by_shader(context, data.address(), data_size_upload);
+        if (program->stores_buffers)
+            note_shader_stores(context, data.address(), data_size_upload);
+
+        if (const shader::DrawConstants &constants = program->constants; constants.size != 0 && constants.parts[block_num].size != 0) {
+            if (vertex_shader)
+                take_draw_constants(context, mem, context.curr_vert_ublock, true, block_num, constants.parts[block_num], data.address(), aliases_surface || shader_written);
+            else
+                take_draw_constants(context, mem, context.curr_frag_ublock, false, block_num, constants.parts[block_num], data.address(), aliases_surface || shader_written);
+        }
+        // nothing of the buffer is read from memory: no mirror of it, and its address does not change the block
+        if ((program->constants.whole & (1u << block_num)) && !shader_written) {
+            if (vertex_shader)
+                context.curr_vert_ublock.set_buffer_address(block_num, 0);
+            else
+                context.curr_frag_ublock.set_buffer_address(block_num, 0);
+            return;
+        }
 
         if (!aliases_surface && context.state.mapping_method == MappingMethod::DoubleBuffer) {
             TrappedBuffer *oracle_ub = context.state.buffer_trapping.access_buffer(data.address(), data_size_upload, mem, false, true);
@@ -237,52 +330,80 @@ void mid_scene_flush(VKContext &context, const SceGxmNotification notification, 
     }
 }
 
-// when needed, how many descriptor of the given size we allocate for each frame at once
+// when needed, how many descriptor sets of the given size we allocate for each frame at once
 static constexpr uint32_t DESCRIPTOR_PACK_SIZE = 64;
 
-static vk::DescriptorSet retrieve_descriptor(VKContext &context, bool is_vertex, uint16_t textures_count) {
-    if (textures_count == 0)
+// The set of the running frame that holds these textures; it is written only when no set does yet
+static vk::DescriptorSet texture_set(VKContext &context, const bool is_vertex, const uint16_t count, const gxp::TextureInfo &used, const vk::DescriptorImageInfo *textures) {
+    if (count == 0)
         return context.empty_set;
 
     VKState &state = context.state;
-    FrameDescriptor &frame_descriptor = is_vertex ? state.frame().vert_descriptors[textures_count - 1] : state.frame().frag_descriptors[textures_count - 1];
-    if (frame_descriptor.descriptors_idx < frame_descriptor.sets.size())
-        return frame_descriptor.sets[frame_descriptor.descriptors_idx++];
-
-    // we have no more frame descriptor available, create a bunch of new one for this specific layout
-    vk::DescriptorPoolSize pool_size{
-        .type = vk::DescriptorType::eCombinedImageSampler,
-        .descriptorCount = textures_count * DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING
+    // some default sampler in case a slot has never been set and we read a slot with higher idx
+    const vk::DescriptorImageInfo default_image_info{
+        .sampler = state.default_image.sampler,
+        .imageView = state.default_image.view,
+        .imageLayout = vk::ImageLayout::eGeneral
     };
-
-    vk::DescriptorPoolCreateInfo descriptor_pool_info{
-        .maxSets = DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING
-    };
-    descriptor_pool_info.setPoolSizes(pool_size);
-
-    vk::DescriptorPool descriptor_pool = state.device.createDescriptorPool(descriptor_pool_info);
-    state.frame_descriptor_pools.push_back(descriptor_pool);
-
-    // allocate all the descriptor sets
-    const vk::DescriptorSetLayout set_layout = is_vertex ? state.pipeline_cache.vertex_textures_layout[textures_count] : state.pipeline_cache.fragment_textures_layout[textures_count];
-    std::vector<vk::DescriptorSetLayout> layouts(DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING, set_layout);
-    vk::DescriptorSetAllocateInfo descr_set_info{
-        .descriptorPool = descriptor_pool
-    };
-    descr_set_info.setSetLayouts(layouts);
-    auto descriptor_sets = state.device.allocateDescriptorSets(descr_set_info);
-
-    // distribute them among all frames
-    for (int frame_idx = 0; frame_idx < MAX_FRAMES_RENDERING; frame_idx++) {
-        FrameObject &frame_object = state.frames[frame_idx];
-        FrameDescriptor &frame_descr = is_vertex ? frame_object.vert_descriptors[textures_count - 1] : frame_object.frag_descriptors[textures_count - 1];
-
-        // insert DESCRIPTOR_PACK_SIZE in each frame descriptor
-        auto descr_it = descriptor_sets.begin() + frame_idx * DESCRIPTOR_PACK_SIZE;
-        frame_descr.sets.insert(frame_descr.sets.end(), descr_it, descr_it + DESCRIPTOR_PACK_SIZE);
+    std::array<vk::DescriptorImageInfo, 16> infos;
+    std::array<BoundTexture, 16> bound;
+    for (uint32_t i = 0; i < count; i++) {
+        infos[i] = (used[i] && textures[i].sampler) ? textures[i] : default_image_info;
+        bound[i] = BoundTexture(std::bit_cast<uint64_t>(infos[i].sampler), std::bit_cast<uint64_t>(infos[i].imageView), static_cast<uint32_t>(infos[i].imageLayout));
     }
 
-    return frame_descriptor.sets[frame_descriptor.descriptors_idx++];
+    TextureSets<vk::DescriptorSet> &sets = is_vertex ? state.frame().vert_descriptors[count - 1] : state.frame().frag_descriptors[count - 1];
+    TextureSets<vk::DescriptorSet>::Result found;
+    if (!sets.find(bound.data(), found)) {
+        // no set left in this frame: create a bunch of new ones for this specific layout
+        vk::DescriptorPoolSize pool_size{
+            .type = vk::DescriptorType::eCombinedImageSampler,
+            .descriptorCount = count * DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING
+        };
+
+        vk::DescriptorPoolCreateInfo descriptor_pool_info{
+            .maxSets = DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING
+        };
+        descriptor_pool_info.setPoolSizes(pool_size);
+
+        vk::DescriptorPool descriptor_pool = state.device.createDescriptorPool(descriptor_pool_info);
+        state.frame_descriptor_pools.push_back(descriptor_pool);
+
+        // allocate all the descriptor sets
+        const vk::DescriptorSetLayout set_layout = is_vertex ? state.pipeline_cache.vertex_textures_layout[count] : state.pipeline_cache.fragment_textures_layout[count];
+        std::vector<vk::DescriptorSetLayout> layouts(DESCRIPTOR_PACK_SIZE * MAX_FRAMES_RENDERING, set_layout);
+        vk::DescriptorSetAllocateInfo descr_set_info{
+            .descriptorPool = descriptor_pool
+        };
+        descr_set_info.setSetLayouts(layouts);
+        const auto descriptor_sets = state.device.allocateDescriptorSets(descr_set_info);
+
+        // distribute them among all frames
+        for (int frame_idx = 0; frame_idx < MAX_FRAMES_RENDERING; frame_idx++) {
+            FrameObject &frame = state.frames[frame_idx];
+            (is_vertex ? frame.vert_descriptors : frame.frag_descriptors)[count - 1].add(descriptor_sets.data() + frame_idx * DESCRIPTOR_PACK_SIZE, DESCRIPTOR_PACK_SIZE, count);
+        }
+        sets.find(bound.data(), found);
+    }
+
+    if (found.write) {
+        std::array<vk::WriteDescriptorSet, 16> writes;
+        for (uint32_t i = 0; i < count; i++) {
+            writes[i] = vk::WriteDescriptorSet{
+                .dstSet = found.set,
+                .dstBinding = i,
+                .dstArrayElement = 0,
+                .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+            };
+            writes[i].setImageInfo(infos[i]);
+        }
+        state.device.updateDescriptorSets(count, writes.data(), 0, nullptr);
+#if ECV_LAB_PROF
+        if (ecv::oracle::prof::on())
+            ecv::oracle::prof::descriptor_set_written(is_vertex, XXH3_64bits(infos.data(), sizeof(infos[0]) * count));
+#endif
+    }
+    return found.set;
 }
 
 static void draw_bind_descriptors(VKContext &context, MemState &mem) {
@@ -316,62 +437,12 @@ static void draw_bind_descriptors(VKContext &context, MemState &mem) {
     context.last_vert_texture_count = vertex_textures_count;
     context.last_frag_texture_count = fragment_texture_count;
 
-    {
-        if (need_vert_descr) {
-            context.last_vert_texture_descriptor = retrieve_descriptor(context, true, vertex_textures_count);
-        }
-        descriptors[2] = context.last_vert_texture_descriptor;
-
-        if (need_frag_descr) {
-            context.last_frag_texture_descriptor = retrieve_descriptor(context, false, fragment_texture_count);
-        }
-        descriptors[3] = context.last_frag_texture_descriptor;
-    }
-
-    // bind textures
-    std::array<vk::WriteDescriptorSet, 16> write_descrs;
-    // some default sampler in case a slot has never been set and we read a slot with higher idx
-    vk::DescriptorImageInfo default_image_info{
-        .sampler = context.state.default_image.sampler,
-        .imageView = context.state.default_image.view,
-        .imageLayout = vk::ImageLayout::eGeneral
-    };
-
-    // vertex
-    if (need_vert_descr) {
-        for (uint32_t i = 0; i < vertex_textures_count; i++) {
-            write_descrs[i] = vk::WriteDescriptorSet{
-                .dstSet = descriptors[2],
-                .dstBinding = i,
-                .dstArrayElement = 0,
-                .descriptorType = vk::DescriptorType::eCombinedImageSampler,
-            };
-            write_descrs[i].setImageInfo((vertex_textures_used[i] && context.vertex_textures[i].sampler) ? context.vertex_textures[i] : default_image_info);
-        }
-        state.device.updateDescriptorSets(vertex_textures_count, write_descrs.data(), 0, nullptr);
-#if ECV_LAB_PROF
-        if (ecv::oracle::prof::on())
-            ecv::oracle::prof::descriptor_set_written(true, vertex_textures_count ? XXH3_64bits(context.vertex_textures, sizeof(context.vertex_textures[0]) * vertex_textures_count) : 0);
-#endif
-    }
-
-    // fragment
-    if (need_frag_descr) {
-        for (uint32_t i = 0; i < fragment_texture_count; i++) {
-            write_descrs[i] = vk::WriteDescriptorSet{
-                .dstSet = descriptors[3],
-                .dstBinding = i,
-                .dstArrayElement = 0,
-                .descriptorType = vk::DescriptorType::eCombinedImageSampler,
-            };
-            write_descrs[i].setImageInfo((fragment_textures_used[i] && context.fragment_textures[i].sampler) ? context.fragment_textures[i] : default_image_info);
-        }
-        state.device.updateDescriptorSets(fragment_texture_count, write_descrs.data(), 0, nullptr);
-#if ECV_LAB_PROF
-        if (ecv::oracle::prof::on())
-            ecv::oracle::prof::descriptor_set_written(false, fragment_texture_count ? XXH3_64bits(context.fragment_textures, sizeof(context.fragment_textures[0]) * fragment_texture_count) : 0);
-#endif
-    }
+    if (need_vert_descr)
+        context.last_vert_texture_descriptor = texture_set(context, true, vertex_textures_count, vertex_textures_used, context.vertex_textures);
+    descriptors[2] = context.last_vert_texture_descriptor;
+    if (need_frag_descr)
+        context.last_frag_texture_descriptor = texture_set(context, false, fragment_texture_count, fragment_textures_used, context.fragment_textures);
+    descriptors[3] = context.last_frag_texture_descriptor;
 
     const uint32_t dynamic_offset_count = state.features.enable_memory_mapping ? 2U : 4U;
     const uint32_t dynamic_offsets[] = {
@@ -898,38 +969,45 @@ static bool is_unorm_colour(vk::Format format) {
     }
 }
 
+#if ECV_ORACLE
+static shader::FetchLiftResult fetch_lift_refusal; // the last answer, for the log
+#endif
+
 // Fetch multiply lift (shader/fetch_lift.h): a fetching draw whose program only scales the colour by a value that is the same for the whole
 // draw (o = dst * F) is drawn with a variant that outputs F and blends dst * F. The blend unit orders overlapping primitives by itself, so the
 // draw needs no input attachment read, no self-dependency and no per-primitive split. Proven per draw from the translated program and the
 // draw's own uniform data; any doubt keeps the exact fetch path.
-static bool decide_fetch_lift_impl(VKContext &context, MemState &mem, const SceGxmFragmentProgram &gxm_fragment_program, const SceGxmProgram &fragment_program_gxp, const char *&why) {
+// A program that does an ordinary blend by itself (o = s + dst * f) is likewise given to the blend unit, with two sources (fetch_blend.h).
+static shader::FetchLift decide_fetch_lift_impl(VKContext &context, MemState &mem, const SceGxmFragmentProgram &gxm_fragment_program, const SceGxmProgram &fragment_program_gxp, const char *&why) {
     VKState &state = context.state;
     const GxmRecordState &record = context.record;
     if (!state.features.direct_fragcolor || !state.features.enable_memory_mapping || !fragment_program_gxp.is_frag_color_used())
-        return (why = "path", false);
+        return (why = "path", shader::FetchLift::None);
     if (context.shell_fetch_snapshot || context.ms_scene.active || context.ms_scene.raw_ms || context.current_color_raw_image)
-        return (why = "pass", false);
+        return (why = "pass", shader::FetchLift::None);
     // a masked scene keeps its mask test (the lifted variant discards the same fragments: the test does not read the colour)
     if (gxm_fragment_program.is_maskupdate)
-        return (why = "mask update", false);
+        return (why = "mask update", shader::FetchLift::None);
     if (record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED || record.back_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED)
-        return (why = "disabled", false);
+        return (why = "disabled", shader::FetchLift::None);
     if ((fragment_program_gxp.program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED) || fragment_program_gxp.has_no_effect())
-        return (why = "no output", false);
+        return (why = "no output", shader::FetchLift::None);
     const VKFragmentProgram &vk_fragment = *reinterpret_cast<const VKFragmentProgram *>(gxm_fragment_program.renderer_data.get());
     if (vk_fragment.blending.blendEnable || !vk_fragment.blending.colorWriteMask)
-        return (why = "gxm blend", false);
+        return (why = "gxm blend", shader::FetchLift::None);
+    if (std::any_of(context.gpu_constants.begin(), context.gpu_constants.end(), [](const VKContext::GpuConstants &part) { return !part.vertex_shader; }))
+        return (why = "constants written by the GPU", shader::FetchLift::None);
     if (record.color_surface.colorFormat == SCE_GXM_COLOR_FORMAT_U8_A
         || (state.features.preserve_f16_nan_as_u16 && record.color_base_format == SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16))
-        return (why = "format", false);
+        return (why = "format", shader::FetchLift::None);
     // dst must lie in [0, 1], and the blend clamps F to [0, 1] like the attachment clamps the program's output
     const auto colour_entry = state.colour_entry(record.color_base_format);
     if (!colour_entry || !colour_entry->blend_ok || !is_unorm_colour(colour_entry->format))
-        return (why = "host format", false);
+        return (why = "host format", shader::FetchLift::None);
     // a gamma corrected surface is the sRGB view of R8G8B8A8 (context.cpp): the fetch reads and the blend works on the same linear values.
     // Any other gamma surface is not lifted.
     if (record.is_gamma_corrected && colour_entry->format != vk::Format::eR8G8B8A8Unorm)
-        return (why = "gamma format", false);
+        return (why = "gamma format", shader::FetchLift::None);
 
     const SceGxmVertexProgram &gxm_vertex_program = *record.vertex_program.get(mem);
     shader::Hints hints = context.shader_hints;
@@ -938,10 +1016,11 @@ static bool decide_fetch_lift_impl(VKContext &context, MemState &mem, const SceG
     hints.raw_color_attachment_input = false;
     hints.ms_color_input = false;
     hints.fetch_as_one = false;
+    hints.fetch_as_blend = false;
     hints.sampler_casts = false; // a sampled colour is unknown to the analysis, corrected or not
     std::shared_ptr<shader::FetchLiftModule> &slot = state.pipeline_cache.fetch_lift_slot(fragment_program_gxp, vk_fragment, hints);
     if (!slot)
-        return (why = "analysis", false);
+        return (why = "analysis", shader::FetchLift::None);
 
     // the data the GPU reads for this draw: the renderer's fragment block and the guest memory behind the buffer addresses in it
     fill_frag_ublock(context);
@@ -958,9 +1037,12 @@ static bool decide_fetch_lift_impl(VKContext &context, MemState &mem, const SceG
     static_assert(sizeof(shown_addresses) == sizeof(real_addresses));
     for (size_t i = 0; i < std::size(real_addresses); i++)
         shown_addresses[i] = real_addresses[i] ? ((i + 1) << slot_shift) + slot_middle + (real_addresses[i] & 3) : 0;
-    std::memcpy(block + Block::get_buffer_addresses_offset(0), shown_addresses, sizeof(shown_addresses));
+    const uint16_t buffer_count = vk_fragment.buffer_count;
+    std::memcpy(block + Block::get_buffer_addresses_offset(buffer_count), shown_addresses, buffer_count * sizeof(shown_addresses[0]));
+    std::memcpy(block + Block::get_constants_offset(buffer_count), context.curr_frag_ublock.constants, vk_fragment.constants.size);
     shader::FetchLiftIo io;
     io.block_decides_per_draw = false;
+    io.block_draw_data = Block::get_constants_offset(buffer_count);
     // the analysis runs the colour path only: the mask test and the shader gamma (interlock only) are off. A sampled colour is unknown to it
     // with and without the cast corrections.
     io.spec_constant = [](uint32_t spec_id, uint32_t &value) {
@@ -1006,35 +1088,59 @@ static bool decide_fetch_lift_impl(VKContext &context, MemState &mem, const SceG
         return true;
     };
     io.read_memory = std::cref(read_mapped);
+    // the translator binds the textures of a fragment program to set 3. A view of a surface of another format is not looked at closely.
+    io.unit_texture = [&](uint32_t set, uint32_t binding) {
+        return set == 3 && binding < SCE_GXM_MAX_TEXTURE_UNITS && !record.sampler_casts && shader::texture_is_unit(context.shader_hints.fragment_textures[binding]);
+    };
+    io.unit_inputs = shader::VARYING_COLOR_LOCATIONS;
     const uint32_t write_mask = static_cast<uint32_t>(vk_fragment.blending.colorWriteMask);
     const shader::FetchLiftResult result = slot->evaluate(io, write_mask);
+#if ECV_ORACLE
+    fetch_lift_refusal = result;
+#endif
     if (result.status == shader::FetchLiftStatus::Refused) {
         slot.reset();
-        return (why = "refused", false);
+        return (why = "refused", shader::FetchLift::None);
+    }
+    if (result.status == shader::FetchLiftStatus::Blend) {
+        // Where the attachment read is ordered by the hardware and needs no barrier, there is nothing to win
+        if (!state.dual_source_blend || state.pipeline_cache.uses_coherent_framebuffer_fetch()) {
+            if (++slot->idle_answers >= shader::FetchLiftModule::idle_limit)
+                slot.reset();
+            return (why = "blend: device", shader::FetchLift::None);
+        }
+        return slot->can_blend() ? shader::FetchLift::Blend : (why = "blend: program", shader::FetchLift::None);
     }
     if (result.status != shader::FetchLiftStatus::Lift)
-        return (why = "refused for draw", false);
+        return (why = "refused for draw", shader::FetchLift::None);
     for (uint32_t c = 0; c < 4; c++) {
         // the attachment clamps dst * F to [0, 1]; the blend clamps F first: the same unless F > 1
         if ((write_mask & (1u << c)) && !(result.factor[c] <= 1.0f))
-            return (why = "factor > 1", false);
+            return (why = "factor > 1", shader::FetchLift::None);
     }
-    return true;
+    slot->idle_answers = 0;
+    return shader::FetchLift::Scale;
 }
 
-static bool decide_fetch_lift(VKContext &context, MemState &mem, const SceGxmFragmentProgram &gxm_fragment_program, const SceGxmProgram &fragment_program_gxp) {
+static shader::FetchLift decide_fetch_lift(VKContext &context, MemState &mem, const SceGxmFragmentProgram &gxm_fragment_program, const SceGxmProgram &fragment_program_gxp) {
     const char *why = "";
-    const bool lift = decide_fetch_lift_impl(context, mem, gxm_fragment_program, fragment_program_gxp, why);
+    const shader::FetchLift lift = decide_fetch_lift_impl(context, mem, gxm_fragment_program, fragment_program_gxp, why);
 #if ECV_ORACLE
     // debug builds: log each distinct (program, reason) decision at most once per session
     if (fragment_program_gxp.is_frag_color_used()) {
         static std::unordered_set<uint64_t> logged;
         uint64_t key = 0;
         std::memcpy(&key, gxm_fragment_program.renderer_data->hash.data(), sizeof(key));
-        const char *now = lift ? "lifted" : why;
+        const char *now = lift == shader::FetchLift::Scale ? "lifted" : lift == shader::FetchLift::Blend ? "blended" : why;
         const uint64_t pair_key = key ^ (reinterpret_cast<uintptr_t>(now) * 0x9e3779b97f4a7c15ull);
         if (logged.size() < 4096 && logged.insert(pair_key).second) {
             LOG_WARN("fetch lift {:016x}: {}", key, now);
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_INFO, "ECVLAB", "fetch lift %016llx: %s, target %08X format %08X, textures %08X %08X, channel %u s %g..%g f %g..%g", static_cast<unsigned long long>(key), now,
+                context.record.color_surface.data.address(), static_cast<uint32_t>(context.record.color_surface.colorFormat), static_cast<uint32_t>(context.shader_hints.fragment_textures[0]),
+                static_cast<uint32_t>(context.shader_hints.fragment_textures[1]), fetch_lift_refusal.refused_channel, fetch_lift_refusal.refused_bounds[0], fetch_lift_refusal.refused_bounds[1],
+                fetch_lift_refusal.refused_bounds[2], fetch_lift_refusal.refused_bounds[3]);
+#endif
         }
     }
 #endif
@@ -1044,6 +1150,14 @@ static bool decide_fetch_lift(VKContext &context, MemState &mem, const SceGxmFra
 void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
     Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config) {
     const AssumeVisibleIfSkipped assume_visible_if_skipped{ context, context.visibility_activations_seen, count };
+    // drawn or skipped, the constants are those of this draw only
+    struct DropConstants {
+        VKContext &context;
+        ~DropConstants() {
+            context.gpu_constants.clear();
+            context.constants_set = {};
+        }
+    } drop_constants{ context };
 #if ECV_ORACLE
     ecv::oracle::gpu::dbg_stall_once(ecv::oracle::gpu::DBG_STALL_DRAW, "draw start");
 #endif
@@ -1126,8 +1240,11 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         const int32_t vy0 = static_cast<int32_t>(std::floor(std::min(context.viewport.y, context.viewport.y + context.viewport.height)));
         const int32_t vx1 = static_cast<int32_t>(std::ceil(std::max(context.viewport.x, context.viewport.x + context.viewport.width)));
         const int32_t vy1 = static_cast<int32_t>(std::ceil(std::max(context.viewport.y, context.viewport.y + context.viewport.height)));
-        const int32_t x0 = std::max(sx0, vx0), y0 = std::max(sy0, vy0);
-        const int32_t x1 = std::min(sx1, vx1), y1 = std::min(sy1, vy1);
+        // wide points and lines reach out of the viewport, only the scissor cuts them
+        const bool filled = type != SCE_GXM_PRIMITIVE_POINTS && type != SCE_GXM_PRIMITIVE_LINES
+            && context.record.front_polygon_mode == SCE_GXM_POLYGON_MODE_TRIANGLE_FILL && context.record.back_polygon_mode == SCE_GXM_POLYGON_MODE_TRIANGLE_FILL;
+        const int32_t x0 = filled ? std::max(sx0, vx0) : sx0, y0 = filled ? std::max(sy0, vy0) : sy0;
+        const int32_t x1 = filled ? std::min(sx1, vx1) : sx1, y1 = filled ? std::min(sy1, vy1) : sy1;
         if (x1 > x0 && y1 > y0) {
             context.draw_rect_x0 = std::min(context.draw_rect_x0, x0);
             context.draw_rect_y0 = std::min(context.draw_rect_y0, y0);
@@ -1138,7 +1255,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     }
     context.scene_has_drawn = true;
 
-    context.check_for_macroblock_change(true);
+    context.enter_macroblock();
 
     // B140 test hook (debug builds): end the multisampled pass instance before its 4th draw so the restart path runs
     if (context.in_renderpass && msaa::debug_force_restart(context)) {
@@ -1178,10 +1295,10 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     if (!context.in_renderpass)
         context.start_render_pass();
 
-    // when the render pass restarts within one scene (shader interlock or slow macroblock
-    // multi-pass, or a mid-scene interruption such as a casted-texture copy), the re-begin
-    // must load the depth-stencil, never re-run the scene-begin clear
-    if (context.is_first_scene_draw && (context.state.features.support_shader_interlock || context.ignore_macroblock || !context.render_target->has_macroblock_sync)) {
+    // when the render pass restarts within one scene (shader interlock, or a mid-scene
+    // interruption such as a casted-texture copy), the re-begin must load the depth-stencil,
+    // never re-run the scene-begin clear
+    if (context.is_first_scene_draw) {
         // the following instances load the depth and stencil
         context.dyn_pass.depth_load = context.dyn_pass.stencil_load = true;
 #if ECV_ORACLE
@@ -1193,15 +1310,17 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 
     const SceGxmFragmentProgram &gxm_fragment_program = *context.record.fragment_program.get(mem);
     const SceGxmProgram &fragment_program_gxp = *renderer::get_program(gxm_fragment_program, mem);
+    finish_draw_constants(context, context.curr_vert_ublock, true, context.record.vertex_program.get(mem)->renderer_data->constants);
+    finish_draw_constants(context, context.curr_frag_ublock, false, gxm_fragment_program.renderer_data->constants);
     // a lifted fetching draw (decide_fetch_lift) blends instead of reading the framebuffer: it is not a fetching draw for the pass
-    const bool fetch_lift = decide_fetch_lift(context, mem, gxm_fragment_program, fragment_program_gxp);
+    const shader::FetchLift fetch_lift = decide_fetch_lift(context, mem, gxm_fragment_program, fragment_program_gxp);
     if (fetch_lift != context.fetch_lift) {
         context.fetch_lift = fetch_lift;
         context.refresh_pipeline = true;
     }
-    const bool fetches = fragment_program_gxp.is_frag_color_used() && !fetch_lift;
+    const bool fetches = fragment_program_gxp.is_frag_color_used() && fetch_lift == shader::FetchLift::None;
 #if ECV_LAB_PROF
-    if (fetch_lift)
+    if (fetch_lift != shader::FetchLift::None)
         prof::count(prof::C_fetch_lifted);
 #endif
 #if ECV_ORACLE
@@ -1514,10 +1633,17 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
     vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
 
-    if (context.curr_vert_ublock.changed || memcmp(&context.prev_vert_ublock, &vert_ublock, sizeof(vert_ublock)) != 0) {
-        // TODO: this intermediate step can be avoided
-        context.curr_vert_ublock.copy_to(context.shader_info_temp);
-        context.vertex_info_uniform_buffer.allocate(context.prerender_cmd, context.curr_vert_ublock.get_size(), context.shader_info_temp);
+    // a block with constants from the GPU is good for its own draw only
+    const auto upload_block = [&](auto &block, vkutil::HostRingBuffer &ring, const bool vertex_shader) {
+        const uint32_t size = block.get_size();
+        ring.allocate(size);
+        block.copy_to(ring.write_ptr());
+        ring.flush_written(size);
+        if (!context.gpu_constants.empty())
+            block.changed = copy_gpu_constants(context, ring, vertex_shader, block.get_constants_offset(block.buffer_count));
+    };
+    if (context.curr_vert_ublock.changed || !context.gpu_constants.empty() || memcmp(&context.prev_vert_ublock, &vert_ublock, sizeof(vert_ublock)) != 0) {
+        upload_block(context.curr_vert_ublock, context.vertex_info_uniform_buffer, true);
         memcpy(&context.prev_vert_ublock, &vert_ublock, sizeof(vert_ublock));
     }
 
@@ -1532,10 +1658,8 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             context.current_color_raw_view != nullptr);
 #endif
     fill_frag_ublock_late(context);
-    if (context.curr_frag_ublock.changed || memcmp(&context.prev_frag_ublock, &frag_ublock, sizeof(frag_ublock)) != 0) {
-        // TODO: this intermediate step can be avoided
-        context.curr_frag_ublock.copy_to(context.shader_info_temp);
-        context.fragment_info_uniform_buffer.allocate(context.prerender_cmd, context.curr_frag_ublock.get_size(), context.shader_info_temp);
+    if (context.curr_frag_ublock.changed || !context.gpu_constants.empty() || memcmp(&context.prev_frag_ublock, &frag_ublock, sizeof(frag_ublock)) != 0) {
+        upload_block(context.curr_frag_ublock, context.fragment_info_uniform_buffer, false);
         memcpy(&context.prev_frag_ublock, &frag_ublock, sizeof(frag_ublock));
     }
 
@@ -1753,6 +1877,9 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     };
     const auto draw_faces = [&]() {
         context.inst_rect.add(draw_area);
+        context.note_macroblock_draw(draw_area);
+        if (vert_program->renderer_data->texture_count != 0)
+            context.instance_vertex_textures = true;
         apply_depth_bias(context, context.face_plan == dsmodel::FacePlan::Back);
         activate_visibility(context, context.face_plan == dsmodel::FacePlan::Back);
         context.instance_draws++;

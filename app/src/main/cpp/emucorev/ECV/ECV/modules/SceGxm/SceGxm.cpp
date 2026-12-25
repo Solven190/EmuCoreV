@@ -23,6 +23,7 @@
 #include <cstring>
 #include <limits>
 #include <cpu/functions.h>
+#include <modules/gxm_at_once.h>
 #include <modules/module_parent.h>
 #include <new>
 #include <set>
@@ -68,6 +69,7 @@
 
 #include <io/state.h>
 #include <mem/mempool.h>
+#include <renderer/command_ring.h>
 #include <renderer/functions.h>
 #include <renderer/state.h>
 #include <renderer/types.h>
@@ -87,7 +89,6 @@ TRACY_MODULE_NAME(SceGxm);
 
 namespace {
 constexpr uint32_t max_fragment_gxp_source_size = 16u * 1024u * 1024u;
-constexpr uint64_t max_fragment_gxp_source_total = 32ull * 1024u * 1024u;
 
 std::shared_ptr<const std::vector<uint8_t>> copy_gxp_program_source(
     Ptr<const SceGxmProgram> program_ptr, EmuEnvState &emuenv) {
@@ -106,33 +107,7 @@ std::shared_ptr<const std::vector<uint8_t>> copy_gxp_program_source(
         || !is_valid_addr_range(mem, address, static_cast<Address>(end)))
         return {};
 
-    uint64_t retained_bytes = 0;
-    std::set<const std::vector<uint8_t> *> retained_sources;
-    const auto visit_source = [&](const auto &programs) -> std::shared_ptr<const std::vector<uint8_t>> {
-        for (const auto &[_, info] : programs) {
-            if (!info.program_source)
-                continue;
-            if (retained_sources.insert(info.program_source.get()).second) {
-                if (info.program_source->size() > max_fragment_gxp_source_total - retained_bytes)
-                    return {};
-                retained_bytes += info.program_source->size();
-            }
-            if (info.program.address() == address && info.program_source->size() == program->size
-                && std::memcmp(info.program_source->data(), program, program->size) == 0)
-                return info.program_source;
-        }
-        return {};
-    };
-    if (auto existing = visit_source(emuenv.gxm.fragment_programs))
-        return existing;
-    if (auto existing = visit_source(emuenv.gxm.vertex_programs))
-        return existing;
-    if (program->size > max_fragment_gxp_source_total - retained_bytes)
-        return {};
-
-    auto bytes = std::make_shared<std::vector<uint8_t>>(program->size);
-    std::memcpy(bytes->data(), program, program->size);
-    return bytes;
+    return emuenv.gxm.program_sources.get(address, reinterpret_cast<const uint8_t *>(program), program->size);
 }
 
 void release_tracked_program_sources(EmuEnvState &emuenv) {
@@ -1136,6 +1111,39 @@ struct CommandListRange {
 
 typedef std::set<CommandListRange>::iterator RangeIterator;
 
+// The commands of a deferred list, one behind the other: they are written, copied and forgotten together
+struct DeferredCommands {
+    static constexpr size_t BLOCK_SIZE = 128;
+    struct Block {
+        alignas(renderer::Command) unsigned char storage[BLOCK_SIZE][sizeof(renderer::Command)];
+    };
+    using Blocks = std::vector<std::unique_ptr<Block>>;
+    static_assert(std::is_trivially_destructible_v<renderer::Command>);
+
+    Blocks blocks;
+    size_t used = BLOCK_SIZE; // of the last block
+
+    // spare: blocks of lists that are gone
+    renderer::Command *allocate(Blocks &spare) {
+        if (used == BLOCK_SIZE) {
+            if (spare.empty()) {
+                blocks.push_back(std::make_unique_for_overwrite<Block>());
+            } else {
+                blocks.push_back(std::move(spare.back()));
+                spare.pop_back();
+            }
+            used = 0;
+        }
+        return new (blocks.back()->storage[used++]) renderer::Command;
+    }
+
+    void release(Blocks &spare) {
+        std::move(blocks.begin(), blocks.end(), std::back_inserter(spare));
+        blocks.clear();
+        used = BLOCK_SIZE;
+    }
+};
+
 struct SceGxmCommandList {
     renderer::CommandList *list = nullptr;
     Address guest_address = 0;
@@ -1143,11 +1151,15 @@ struct SceGxmCommandList {
 
     // the locations on the vita memory that correspond to this command list
     // this part is not copied in the command list given to the game by endCommandList
-    std::stack<RangeIterator> memory_ranges;
+    std::stack<RangeIterator, std::vector<RangeIterator>> memory_ranges;
+
+    DeferredCommands commands;
+    // Came from a saved state: its commands (the first ones, if the game still records it) are allocations of their own
+    bool restored = false;
 };
 
-// Seems on real vita, this is the maximum size, I got stack corrupt if try to write more
-static_assert(sizeof(SceGxmCommandList) - sizeof(std::stack<CommandListRange>) <= 32);
+// The game has only 32 bytes for its side of a list: nothing but the first field is ever written there
+static_assert(offsetof(SceGxmCommandList, list) == 0);
 
 static std::atomic<uint64_t> next_command_list_identity{1};
 static uint64_t allocate_command_list_identity() {
@@ -1157,39 +1169,6 @@ static uint64_t allocate_command_list_identity() {
         if (next_command_list_identity.compare_exchange_weak(current, current + 2, std::memory_order_relaxed)) return current;
     }
 }
-
-struct DeferredCommandPool {
-    struct FreeNode {
-        FreeNode *next = nullptr;
-    };
-    static constexpr size_t BLOCK_SIZE = 256;
-    struct Block {
-        alignas(renderer::Command) unsigned char storage[BLOCK_SIZE][sizeof(renderer::Command)];
-        size_t used = 0;
-    };
-    static_assert(sizeof(renderer::Command) >= sizeof(FreeNode));
-    static_assert(alignof(renderer::Command) >= alignof(FreeNode));
-
-    std::vector<std::unique_ptr<Block>> blocks;
-    FreeNode *free_head = nullptr;
-
-    void *allocate() {
-        if (free_head) {
-            FreeNode *node = free_head;
-            free_head = node->next;
-            return node;
-        }
-        if (blocks.empty() || blocks.back()->used == BLOCK_SIZE)
-            blocks.push_back(std::make_unique<Block>());
-        auto &block = *blocks.back();
-        return block.storage[block.used++];
-    }
-
-    void release(renderer::Command *cmd) {
-        cmd->~Command();
-        free_head = new (cmd) FreeNode{ free_head };
-    }
-};
 
 struct SceGxmContext {
     GxmContextState state;
@@ -1202,22 +1181,18 @@ struct SceGxmContext {
     Ptr<uint8_t> alloc_space{};
     Ptr<uint8_t> alloc_space_end{};
 
-    // for immediate context only
-    // we use the fact that everything is done in an ordered manner
-    // (i.e if command a is allocated before b, then it is freed before b)
-    // the real positions are these ones modulo command_allocator_size
-    size_t command_next_free_pos;
-    // this one is atomic as it is read from one thread and written to by another
-    std::atomic<size_t> command_last_free_pos;
-    uint32_t command_allocator_size = 0;
+    // for the immediate context only
+    std::unique_ptr<renderer::CommandRing> command_ring;
 
     bool last_precomputed = false;
 
     // this is used for deferred contexts
     Ptr<uint8_t> alloc_space_start{};
     std::set<CommandListRange> command_list_ranges;
+    unordered_map_fast<uint64_t, renderer::CommandList *> finished_lists; // those that can be executed, by identity
     SceGxmCommandList *curr_command_list = nullptr;
-    std::unique_ptr<DeferredCommandPool> deferred_pool;
+    DeferredCommands commands_outside_lists;
+    DeferredCommands::Blocks spare_command_blocks;
 
     // tell if a call to set_texture must be made
     gxp::TextureInfo is_vert_texture_dirty;
@@ -1236,28 +1211,29 @@ struct SceGxmContext {
         last_precomputed = false;
     }
 
-    void free_deferred_command(renderer::Command *cmd) {
-        renderer::destroy_command_payload(*cmd);
-        if ((cmd->flags & renderer::Command::FLAG_FROM_POOL) && deferred_pool) {
-            deferred_pool->release(cmd);
-        } else {
-            cmd->~Command();
-            free(cmd);
+    // The commands of a restored list that are allocations of their own
+    static void free_restored_commands(const renderer::CommandList &commands) {
+        renderer::Command *cmd = commands.first;
+        while (cmd) {
+            renderer::Command *next = cmd == commands.last ? nullptr : cmd->next;
+            if (!(cmd->flags & renderer::Command::FLAG_FROM_POOL)) {
+                renderer::destroy_command_payload(*cmd);
+                free(cmd);
+            }
+            cmd = next;
         }
     }
 
     void free_command_list(SceGxmCommandList *command_list) {
         assert(command_list->list);
 
-        // command list has been overwritten, free the memory
-        renderer::Command *cmd = command_list->list->first;
-        while (cmd != command_list->list->last) {
-            renderer::Command *next = cmd->next;
-            free_deferred_command(cmd);
-            cmd = next;
-        }
-        free_deferred_command(cmd);
+        // command list has been overwritten, free the memory. What is recorded in a deferred context (states and draws) owns nothing.
+        if (command_list->restored)
+            free_restored_commands(*command_list->list);
+        command_list->commands.release(spare_command_blocks);
         free(command_list->list);
+
+        finished_lists.erase(command_list->identity);
 
         // we also need to delete all ranges occupied by this list
         while (!command_list->memory_ranges.empty()) {
@@ -1326,9 +1302,7 @@ struct SceGxmContext {
             actual_size = state.vdm_buffer_size;
 
             if (state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
-                command_allocator_size = state.vdm_buffer_size / sizeof(renderer::Command);
-                command_next_free_pos = 0;
-                command_last_free_pos = command_allocator_size - 1;
+                command_ring = std::make_unique<renderer::CommandRing>();
             } else {
                 // setting the vdm buffer size to 0 means we are using it
                 state.vdm_buffer_size = 0;
@@ -1389,12 +1363,8 @@ struct SceGxmContext {
         renderer::Command *new_command = nullptr;
 
         if (state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE) {
-            if (command_allocator_size > 0 && command_next_free_pos <= command_last_free_pos.load(std::memory_order_acquire)) {
-                size_t offset = command_next_free_pos % command_allocator_size;
-                command_next_free_pos++;
-                new_command = alloc_space.cast<renderer::Command>().get(mem) + offset;
-                new (new_command) renderer::Command;
-            } else {
+            new_command = command_ring ? command_ring->allocate() : nullptr;
+            if (!new_command) {
                 new_command = new renderer::Command;
                 new_command->flags |= renderer::Command::FLAG_FROM_HOST;
             }
@@ -1402,10 +1372,7 @@ struct SceGxmContext {
             if (!reserve_vdm_slot(kern, mem, current_thread_id)) {
                 return nullptr;
             }
-            if (!deferred_pool) {
-                deferred_pool = std::make_unique<DeferredCommandPool>();
-            }
-            new_command = new (deferred_pool->allocate()) renderer::Command;
+            new_command = (curr_command_list ? curr_command_list->commands : commands_outside_lists).allocate(spare_command_blocks);
             new_command->flags |= renderer::Command::FLAG_NO_FREE | renderer::Command::FLAG_FROM_POOL;
         }
 
@@ -1417,7 +1384,7 @@ struct SceGxmContext {
             if (cmd->flags & renderer::Command::FLAG_FROM_HOST) {
                 delete cmd;
             } else {
-                command_last_free_pos.fetch_add(1, std::memory_order_release);
+                command_ring->release();
             }
         }
     }
@@ -1439,19 +1406,10 @@ static void destroy_pending_immediate_commands(SceGxmContext *context) {
     renderer::reset_command_list(context->renderer->command_list);
 }
 
-static void destroy_pending_deferred_command_chain(SceGxmContext *context, renderer::CommandList &command_list) {
-    renderer::Command *cmd = command_list.first;
-    while (cmd) {
-        renderer::Command *next = cmd == command_list.last ? nullptr : cmd->next;
-        context->free_deferred_command(cmd);
-        cmd = next;
-    }
-
-    renderer::reset_command_list(command_list);
-}
-
 static void destroy_pending_deferred_commands(SceGxmContext *context) {
     const std::lock_guard<std::recursive_mutex> lists_guard(context->command_lists_lock);
+    SceGxmContext::free_restored_commands(context->renderer->command_list);
+    renderer::reset_command_list(context->renderer->command_list);
     if (context->curr_command_list) {
         while (!context->curr_command_list->memory_ranges.empty()) {
             context->command_list_ranges.erase(context->curr_command_list->memory_ranges.top());
@@ -1461,8 +1419,6 @@ static void destroy_pending_deferred_commands(SceGxmContext *context) {
         delete context->curr_command_list;
         context->curr_command_list = nullptr;
     }
-
-    destroy_pending_deferred_command_chain(context, context->renderer->command_list);
 
     while (!context->command_list_ranges.empty())
         context->free_command_list(context->command_list_ranges.begin()->command_list);
@@ -1663,9 +1619,8 @@ std::vector<std::pair<Address, renderer::Context *>> runtime_contexts(EmuEnvStat
 renderer::CommandList *resolve_deferred_command_list(EmuEnvState &emuenv, uint64_t identity) {
     if (!(identity & 1)) return nullptr;
     for (const auto &[context, address] : emuenv.gxm.deferred_contexts)
-        for (const auto &range : context->command_list_ranges)
-            if (range.command_list && range.command_list->identity == identity)
-                return range.command_list->list;
+        if (const auto list = context->finished_lists.find(identity); list != context->finished_lists.end())
+            return list->second;
     return nullptr;
 }
 
@@ -1820,10 +1775,11 @@ bool capture_contexts(EmuEnvState &emuenv, std::vector<ContextSnapshot> &output,
         std::memcpy(&snapshot.state, &context->state, sizeof(snapshot.state));
         snapshot.state.writing_mask = false;
         snapshot.last_precomputed = context->last_precomputed;
-        snapshot.command_next_free_pos = deferred ? 0 : context->command_next_free_pos;
+        snapshot.command_next_free_pos = 0;
         snapshot.alloc_space = context->alloc_space;
         snapshot.alloc_space_end = context->alloc_space_end;
-        snapshot.command_allocator_size = context->command_allocator_size;
+        // of the time when the commands lived in the ring memory of the game: the format of the save keeps it
+        snapshot.command_allocator_size = deferred ? 0 : static_cast<uint32_t>((snapshot.alloc_space_end.address() - snapshot.alloc_space.address()) / sizeof(renderer::Command));
         snapshot.alloc_space_start = context->alloc_space_start.address();
         snapshot.vertex_reservation = context->vertex_reservation;
         snapshot.fragment_reservation = context->fragment_reservation;
@@ -2071,11 +2027,8 @@ bool restore_contexts(EmuEnvState &emuenv, const std::vector<ContextSnapshot> &s
         context->alloc_space = snapshot.alloc_space.cast<uint8_t>();
         context->alloc_space_end = snapshot.alloc_space_end.cast<uint8_t>();
         context->alloc_space_start = Ptr<uint8_t>(snapshot.alloc_space_start);
-        context->command_allocator_size = snapshot.command_allocator_size;
-        context->command_next_free_pos = snapshot.command_allocator_size
-            ? snapshot.command_next_free_pos % snapshot.command_allocator_size : 0;
-        context->command_last_free_pos.store(context->command_next_free_pos
-            + (snapshot.command_allocator_size ? snapshot.command_allocator_size - 1 : 0), std::memory_order_relaxed);
+        if (!snapshot.deferred)
+            context->command_ring = std::make_unique<renderer::CommandRing>();
         context->vertex_reservation = snapshot.vertex_reservation;
         context->fragment_reservation = snapshot.fragment_reservation;
         context->is_vert_texture_dirty.set();
@@ -2148,12 +2101,14 @@ bool restore_contexts(EmuEnvState &emuenv, const std::vector<ContextSnapshot> &s
             auto *list = new SceGxmCommandList;
             list->guest_address = saved.guest_address;
             list->identity = saved.identity;
+            list->restored = true;
             uint64_t expected = next_command_list_identity.load(std::memory_order_relaxed);
             while (expected <= saved.identity && !next_command_list_identity.compare_exchange_weak(expected, saved.identity + 2, std::memory_order_relaxed)) {}
             if (saved.current) context->curr_command_list = list;
             else {
                 list->list = new (std::malloc(sizeof(renderer::CommandList))) renderer::CommandList{
                     nodes[saved.first], nodes[saved.last], context->renderer.get()};
+                context->finished_lists[saved.identity] = list->list;
                 // Only the guest wrapper's first pointer is guest-visible.
                 // Guest RAM already contains the stable token. Do not rewrite
                 // reused output wrappers: they may now identify another list.
@@ -2702,6 +2657,8 @@ EXPORT(int, sceGxmBeginCommandList, SceGxmContext *deferredContext) {
     // restarts them, so a later list never reuses the bytes of an earlier list that has not been executed yet.
 
     deferredContext->curr_command_list = new SceGxmCommandList();
+    // what was set between the lists is the beginning of this one
+    std::swap(deferredContext->curr_command_list->commands, deferredContext->commands_outside_lists);
 
     if (!deferredContext->make_new_alloc_space(emuenv.kernel, emuenv.mem, thread_id)) {
         return RET_ERROR(SCE_GXM_ERROR_RESERVE_FAILED);
@@ -4244,7 +4201,11 @@ EXPORT(int, sceGxmEndCommandList, SceGxmContext *deferredContext, SceGxmCommandL
     commandList->list = reinterpret_cast<renderer::CommandList *>(deferredContext->curr_command_list->identity);
 
     // insert last memory range
-    deferredContext->insert_new_memory_range();
+    {
+        const std::lock_guard<std::recursive_mutex> lists_guard(deferredContext->command_lists_lock);
+        deferredContext->insert_new_memory_range();
+        deferredContext->finished_lists[identity] = deferredContext->curr_command_list->list;
+    }
     deferredContext->curr_command_list = nullptr;
 
     // Reset active state
@@ -5492,6 +5453,31 @@ EXPORT(int, sceGxmRenderTargetGetDriverMemBlock, const SceGxmRenderTarget *rende
     *driverMemBlock = renderTarget->driverMemBlock;
 
     return 0;
+}
+
+bool gxm::commands_fit(EmuEnvState &emuenv, uint32_t context_address, uint32_t commands) {
+    const SceGxmContext *context = Ptr<const SceGxmContext>(context_address).get(emuenv.mem);
+    // (without a context the call only returns its error; an immediate one takes commands from the host)
+    if (!context || context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
+        return true;
+    // a command takes 4 bytes there, see reserve_vdm_slot
+    return context->alloc_space && context->alloc_space.address() + commands * 4 <= context->alloc_space_end.address();
+}
+
+bool gxm::reservation_fits(EmuEnvState &emuenv, uint32_t context_address, bool vertex) {
+    SceGxmContext *context = Ptr<SceGxmContext>(context_address).get(emuenv.mem);
+    if (!context)
+        return true;
+    const auto &state = context->state;
+    const size_t size = vertex ? default_uniform_reserve_bytes(emuenv, state.vertex_program) : default_uniform_reserve_bytes(emuenv, state.fragment_program);
+    const size_t begin = align(vertex ? state.vertex_ring_buffer_used : state.fragment_ring_buffer_used, 4);
+    // the turn of the ring is left to the call itself
+    if (size == 0 || begin + size > (vertex ? state.vertex_ring_buffer_size : state.fragment_ring_buffer_size))
+        return size == 0;
+    const gxm::ContextRingReuse *ring_reuse = ring_reuse_of(emuenv, context);
+    if (!ring_reuse || !state.active)
+        return true;
+    return (vertex ? ring_reuse->vertex : ring_reuse->fragment).blocking_scene(static_cast<uint32_t>(begin), static_cast<uint32_t>(begin + size), context->renderer->ring_release->released.load(std::memory_order_acquire), ring_reuse->segment) == 0;
 }
 
 EXPORT(int, sceGxmReserveFragmentDefaultUniformBuffer, SceGxmContext *context, Ptr<void> *uniformBuffer) {

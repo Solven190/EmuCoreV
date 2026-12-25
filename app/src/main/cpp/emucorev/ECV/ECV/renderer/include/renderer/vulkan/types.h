@@ -18,14 +18,18 @@
 #pragma once
 
 #include <renderer/texture_cache.h>
+#include <renderer/vulkan/texture_sets.h>
 #include <renderer/vulkan/msaa.h>
 #include <renderer/vulkan/surface_cache.h>
 
 #include <renderer/types.h>
 #include <renderer/vulkan/depth_stencil_model.h>
 #include <renderer/vulkan/raster_model.h>
+#include <renderer/vulkan/scene_writes.h>
+#include <renderer/vulkan/surface_sync.h>
 #include <renderer/vulkan/buffer_store_model.h>
 #include <renderer/vulkan/visibility_model.h>
+#include <shader/fetch_lift.h>
 #include <shader/uniform_block.h>
 #include <renderer/vulkan/frame_command_buffer_cursor.h>
 #include <renderer/vulkan/texture_memory.h>
@@ -194,13 +198,11 @@ struct FrameDescriptor {
     int descriptors_idx = 0;
 };
 
-struct FrameObject {
+// The command pools of a frame and what was allocated from them
+struct FrameCommands {
     vk::CommandPool render_pool;
-    // we need to have a specific prerender pool because prerender command buffer
-    // can be reset if we use too many new textures at once
     vk::CommandPool prerender_pool;
 
-    std::vector<vk::Fence> rendered_fences;
     // One pair for every scene of a frame, whatever it draws into, reused every frame. There are never more of them than a frame has needed:
     // the driver goes through all command buffers of a pool to reset it, also through those that nobody has recorded.
     struct SceneCommands {
@@ -214,6 +216,10 @@ struct FrameObject {
     // extra prerender command buffers of the scenes that were split into several submits (allocated from prerender_pool, reused every frame)
     std::vector<vk::CommandBuffer> split_cmds;
     size_t split_cursor = 0;
+};
+
+struct FrameObject : FrameCommands {
+    std::vector<vk::Fence> rendered_fences;
     // highest timeline value signalled by this frame slot's scene submits (0 = none / timeline tracking off)
     uint64_t rendered_timeline_value = 0;
     // Changes whenever this shared frame slot's command pools are reset.
@@ -221,8 +227,8 @@ struct FrameObject {
 
     // there are at most 16 different textures for a given stage
     // stage_descriptor[i] is the descriptor when using (i+1) textures
-    FrameDescriptor vert_descriptors[16];
-    FrameDescriptor frag_descriptors[16];
+    TextureSets<vk::DescriptorSet> vert_descriptors[16];
+    TextureSets<vk::DescriptorSet> frag_descriptors[16];
 
     // descriptor for the color surface
     FrameDescriptor color_descriptor;
@@ -316,6 +322,7 @@ struct FenceWaitRequest {
     vk::Fence fence;
     // timeline submit tracking: value the scene submit signals on VKState::submit_timeline (0 = not used, wait on the fence)
     uint64_t timeline_value = 0;
+    int64_t submitted_ns = 0; // CLOCK_MONOTONIC
 };
 
 // request to trigger a notification after the previous fences have been waited for
@@ -385,7 +392,8 @@ struct VKContext : public renderer::Context {
     bool scene_has_drawn = false;
     bool gxmscene_viewport_logged = false;
     float surface_downscale = 1.0f;
-    bool scene_macroblock_flushed = false;
+    // scenes of a macroblock-sync target: what their draws have written (they may sample it)
+    SceneWrites scene_writes;
 
     uint32_t current_fb_width = 0;
     uint32_t current_fb_height = 0;
@@ -422,8 +430,18 @@ struct VKContext : public renderer::Context {
     shader::RenderVertUniformBlockExtended curr_vert_ublock;
     shader::RenderFragUniformBlockExtended curr_frag_ublock;
 
-    // scratch memory to contain the constructed render info uniform before copying it
-    uint8_t shader_info_temp[std::max(shader::RenderVertUniformBlockExtended::get_max_size(), shader::RenderFragUniformBlockExtended::get_max_size())];
+    // The constants of the running draw (shader/draw_constants.h): the buffers whose part is in the info block [vertex, fragment], and the
+    // parts the GPU wrote itself: it copies them from the mapping into the block
+    std::array<uint32_t, 2> constants_set = {};
+    struct GpuConstants {
+        bool vertex_shader;
+        Address address;
+        uint32_t size;
+        uint32_t offset; // in the constants
+    };
+    std::vector<GpuConstants> gpu_constants;
+    // guest memory that programs with stores write through their uniform buffers
+    std::vector<GuestSpan> stored_spans;
 
     // used to implement the Visibility Buffer
     std::map<Address, VisibilityBuffer> visibility_buffers;
@@ -465,6 +483,8 @@ struct VKContext : public renderer::Context {
     // Submits the prerender commands recorded so far on their own (no wait) and goes on in a fresh command buffer, so that one submit never
     // carries an unbounded amount of texture decode work (see DecodeCostMeter::budget_bytes: a few ms of measured GPU time)
     void split_prerender();
+    // prerender_cmd was submitted: goes on with another command buffer (one is never begun twice in a frame)
+    void begin_next_prerender();
     std::optional<BufferSyncRequest> make_buffer_sync_request(const ColorSurfaceCacheInfo &info);
     std::vector<vk::QueryPool> retired_query_pools; // replaced by a bigger pool, destroyed with the context
 
@@ -561,7 +581,9 @@ struct VKContext : public renderer::Context {
     // dirty-rect coverage of the running instance: draws recorded so far, and whether a full-area clear came before the first draw (the loaded content is then dead)
     uint32_t instance_draws = 0;
     uint32_t instance_queries = 0;
+    bool instance_vertex_textures = false; // a vertex shader of the instance samples a texture
     vkutil::sync::IRect inst_rect{}; // union of scissor x viewport of the draws of the running instance
+    vkutil::sync::IRect inst_ds_clear_rect{}; // what clears of depth/stencil recorded in the running instance cover
     bool inst_depth_overwritten = false;
     bool inst_stencil_overwritten = false;
     // restarts of the pass inside the current scene (look-ahead statistics, docs/gpu-sync-tracker.md section 9)
@@ -589,7 +611,7 @@ struct VKContext : public renderer::Context {
     bool in_renderpass = false;
     bool refresh_pipeline = false;
     bool is_first_scene_draw = false;
-    bool fetch_lift = false; // the current draw is a lifted fetching draw (shader/fetch_lift.h): its pipeline is the dst * F blend variant
+    shader::FetchLift fetch_lift = shader::FetchLift::None; // how the current fetching draw is drawn (shader/fetch_lift.h): selects its pipeline variant
     bool prev_draw_fbfetch = false; // the previous draw of this render pass instance read the framebuffer (subpass input)
     // command buffer used to record the current scene
     vk::CommandBuffer render_cmd{};
@@ -602,7 +624,7 @@ struct VKContext : public renderer::Context {
     // used for macroblock sync emulation
     uint16_t last_macroblock_x = ~0;
     uint16_t last_macroblock_y = ~0;
-    // special case where we can't determine the current macroblock
+    // the draws of this scene do not keep to one macroblock each: any of them may read what any draw before it wrote
     bool ignore_macroblock = false;
 
     // used to clamp perform_surface_sync for macrotile targets so that only the rendered macroblocks are written back to guest memory
@@ -645,8 +667,14 @@ struct VKContext : public renderer::Context {
     // Drop an open recording that has no recorded work (an empty scene-segment checkpoint) without
     // submitting it, so the scene can be re-entered with another framebuffer.
 
-    // check (when the render target has macroblock set) if we are drawing to another block
-    void check_for_macroblock_change(bool is_draw);
+    // ---- a scene of a macroblock-sync target may sample the surface it renders to (scene_writes.h) ----
+    // finds the macroblock the next draw belongs to (its scissor is the one of that draw)
+    void enter_macroblock();
+    uint32_t current_macroblock() const;
+    // a draw of the open pass that can write `area`
+    void note_macroblock_draw(const vkutil::sync::IRect &area);
+    // everything drawn so far is behind the commands recorded from now on, those ahead of the scene (prerender_cmd) as well
+    void finish_drawn_macroblocks();
 
 private:
     void wait_thread_function(const MemState &mem);
