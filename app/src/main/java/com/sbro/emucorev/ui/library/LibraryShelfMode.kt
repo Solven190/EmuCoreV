@@ -74,6 +74,7 @@ import com.sbro.emucorev.ui.common.RequestFocusOnResume
 import com.sbro.emucorev.ui.common.GameCoverArt
 import com.sbro.emucorev.ui.common.gamepadFocusableCard
 import com.sbro.emucorev.ui.common.rememberDebouncedClick
+import com.sbro.emucorev.ui.common.rememberGameCoverAspectRatio
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -178,7 +179,8 @@ internal fun LibraryShelfMode(
         val coverPromptHeightAllowance = 0.dp
         val reservedHeight = (if (isLandscape) 124.dp else 164.dp) + coverPromptHeightAllowance
         val maxCardWidthFromHeight =
-            ((maxHeight - topInset - bottomInset - reservedHeight).coerceAtLeast(210.dp)) * (2f / 3f)
+            ((maxHeight - topInset - bottomInset - reservedHeight).coerceAtLeast(210.dp)) *
+                rememberGameCoverAspectRatio()
         val cardWidth = (if (isLandscape) baseCardWidth * 0.84f else baseCardWidth)
             .coerceAtMost(maxCardWidthFromHeight)
         val horizontalPadding = ((maxWidth - cardWidth) / 2).coerceAtLeast(0.dp)
@@ -513,7 +515,7 @@ private fun ShelfCoverCard(
     // is3dCover drives only the focus-border inset, NOT layout. Using derivedStateOf avoids
     // recomposing the whole card when the cover type is detected after first render.
     var is3dCover by remember(game.titleId, artworkVersion) { mutableStateOf(false) }
-    val coverAspectRatio = 2f / 3f
+    val coverAspectRatio = rememberGameCoverAspectRatio()
     // Active card gets tighter padding so it appears slightly larger vs adjacent cards,
     // reinforcing the scale effect applied by the pager graphicsLayer.
     val horizontalCoverPadding = if (isActive) 4.dp else 8.dp
