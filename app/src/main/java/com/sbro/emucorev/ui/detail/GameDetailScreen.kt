@@ -140,7 +140,7 @@ import com.sbro.emucorev.data.EcvCompatibilityUiRun
 import com.sbro.emucorev.ui.common.EcvCompatibilitySummaryChip
 import com.sbro.emucorev.ui.common.EcvCompatibilityResults
 import com.sbro.emucorev.ui.common.GameCoverArt
-import com.sbro.emucorev.ui.common.GameCoverAspectRatio
+import com.sbro.emucorev.ui.common.rememberGameCoverAspectRatio
 import com.sbro.emucorev.ui.common.ImmersiveMode
 import com.sbro.emucorev.ui.common.ScreenTopBar
 import com.sbro.emucorev.ui.common.SectionCard
@@ -343,7 +343,7 @@ fun GameDetailScreen(
                                 modifier = Modifier
                                     .padding(top = 10.dp, bottom = 10.dp, start = 8.dp)
                                     .width(heroMaxWidth)
-                                    .aspectRatio(GameCoverAspectRatio)
+                                    .aspectRatio(rememberGameCoverAspectRatio())
                                     .background(if (is3dCover) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                             ) {
                                 GameCoverArt(
@@ -415,7 +415,7 @@ fun GameDetailScreen(
                                 modifier = Modifier
                                     .widthIn(max = heroMaxWidth)
                                     .fillMaxWidth()
-                                    .aspectRatio(GameCoverAspectRatio)
+                                    .aspectRatio(rememberGameCoverAspectRatio())
                                     .background(if (is3dCover) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                             ) {
                                 GameCoverArt(
@@ -711,7 +711,7 @@ private fun DetailSkeleton(horizontalInset: Dp) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = horizontalInset)
-                .aspectRatio(GameCoverAspectRatio)
+                .aspectRatio(rememberGameCoverAspectRatio())
         )
         SkeletonBlock(
             modifier = Modifier
