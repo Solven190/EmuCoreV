@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 EmuCore Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 package com.sbro.emucorev.ui.emulation
 
 import androidx.compose.runtime.CompositionLocalProvider
@@ -26,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.Text
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -120,10 +124,10 @@ internal fun PerformanceStatsHud(settings: PerformanceStatsSettings, sample: Per
     if (!settings.enabled || (settings.mode == StatsMode.DETAILED && settings.metricMask == 0)) return
     val right = settings.position == StatsPosition.TOP_RIGHT || settings.position == StatsPosition.BOTTOM_RIGHT
     val alignment = when (settings.position) {
-        StatsPosition.TOP_LEFT -> Alignment.TopStart
-        StatsPosition.TOP_RIGHT -> Alignment.TopEnd
-        StatsPosition.BOTTOM_LEFT -> Alignment.BottomStart
-        StatsPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
+        StatsPosition.TOP_LEFT -> AbsoluteAlignment.TopLeft
+        StatsPosition.TOP_RIGHT -> AbsoluteAlignment.TopRight
+        StatsPosition.BOTTOM_LEFT -> AbsoluteAlignment.BottomLeft
+        StatsPosition.BOTTOM_RIGHT -> AbsoluteAlignment.BottomRight
     }
     val unavailable = stringResource(R.string.stats_unavailable)
     val paused = stringResource(R.string.stats_paused)
@@ -201,7 +205,7 @@ internal fun PerformanceStatsHud(settings: PerformanceStatsSettings, sample: Per
             .testTag("performance_stats_panel")
             .padding(horizontal = (6 * scale).dp, vertical = (4 * scale).dp),
             verticalArrangement = Arrangement.spacedBy((1 * scale).dp),
-            horizontalAlignment = if (right) Alignment.End else Alignment.Start) {
+            horizontalAlignment = if (right) AbsoluteAlignment.Right else AbsoluteAlignment.Left) {
             var footerStarted = false
             for (metric in metrics) {
                 val inFooter = metric in footer
@@ -214,7 +218,7 @@ internal fun PerformanceStatsHud(settings: PerformanceStatsSettings, sample: Per
                     StatsMetric.CPU -> listOfNotNull(sample.cpuModel, sample.cpuPercent?.let { number(it, "%") }).joinToString(" · ").ifEmpty { unavailable }
                     StatsMetric.CPU_MODEL -> sample.cpuModel ?: unavailable
                     StatsMetric.GPU_MODEL -> listOfNotNull(sample.native.gpu, sample.gpuPercent?.let { number(it, "%") }).joinToString(" · ").ifEmpty { unavailable }
-                    StatsMetric.GPU_USAGE -> number(sample.gpuPercent, "%")
+                    StatsMetric.GPU_USAGE -> listOfNotNull(number(sample.gpuPercent, "%"), sample.gpuClock?.let { "${it.mhz}${it.highestMhz?.let { most -> "/$most" }.orEmpty()} MHz" }).joinToString(" · ")
                     StatsMetric.MEMORY -> number(sample.memoryMiB, " MiB")
                     StatsMetric.TEMPERATURE -> number(sample.batteryCelsius, " °C")
                     StatsMetric.THERMAL -> thermal ?: unavailable
@@ -233,7 +237,7 @@ internal fun PerformanceStatsHud(settings: PerformanceStatsSettings, sample: Per
                     fontSize = ((if (inFooter) 8.5f else 10f) * scale).sp,
                     lineHeight = ((if (inFooter) 11f else 13f) * scale).sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    textAlign = if (right) TextAlign.End else TextAlign.Start,
+                    textAlign = if (right) TextAlign.Right else TextAlign.Left,
                     style = detailedStyle.copy(letterSpacing = 0.sp,
                         shadow = Shadow(Color.Black, Offset.Zero, (if (inFooter) 5 else 6) * scale)))
             }

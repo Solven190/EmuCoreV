@@ -1418,6 +1418,13 @@ ss::ServicesSnapshot sample_services() {
     s.np.trophies[0].valid = true;
     s.np.trophies[0].file = 5;
     s.np.auth = { { 1, 0x81003000, 2 } };
+    s.np_tus = { true, 4, { 1 }, { { 2, 1, -1 }, { 3, 2, 5 } } };
+    s.np.commerce2 = { 1 };
+    s.store_requests = { { 0x10001, false }, { 0x10002, true } };
+    s.store_next_request = 3;
+    s.voice.inited = true;
+    s.voice.ports[63] = { np::Voice::OUT_VOICE, 7300, .5f, 1, true, 1 };
+    s.codec_parts = { { 44, 0x100, 0x40000 }, { 44, 0x80000, 0x1000 } };
     s.power_callbacks = { 21, 22 };
     s.shared_screen = { 9, 8, 7 };
     return s;
@@ -1499,6 +1506,19 @@ TEST(SaveStateServices, EveryBlockComesBackAndTheBytesAreStable) {
     EXPECT_EQ(parsed.dialog.slots[1].icon, original.dialog.slots[1].icon);
     EXPECT_EQ(parsed.keyboard.text, original.keyboard.text);
     EXPECT_EQ(parsed.np.trophies[0].file, 5);
+    ASSERT_EQ(parsed.np_tus.requests.size(), 2u);
+    EXPECT_EQ(parsed.np_tus.requests[1].result, 5);
+    EXPECT_EQ(parsed.np_tus.next_id, 4);
+    EXPECT_FALSE(parsed.np_score.inited);
+    ASSERT_EQ(parsed.store_requests.size(), 2u);
+    EXPECT_TRUE(parsed.store_requests[1].aborted);
+    EXPECT_EQ(parsed.store_next_request, 3u);
+    EXPECT_TRUE(parsed.voice.inited);
+    EXPECT_EQ(parsed.voice.ports[63].bit_rate, 7300u);
+    EXPECT_EQ(parsed.voice.ports[63].joined, 1u);
+    EXPECT_EQ(parsed.voice.ports[0].type, np::Voice::FREE);
+    ASSERT_EQ(parsed.codec_parts.size(), 2u);
+    EXPECT_EQ(parsed.codec_parts[1].start, 0x80000u);
     EXPECT_EQ(parsed.shared_screen, original.shared_screen);
     ss::BufferWriter second;
     ss::encode_services(parsed, second);
@@ -1532,7 +1552,7 @@ TEST(SaveStateServices, OldNewerAndDamagedStates) {
     size_t accepted = 0;
     for (size_t size = 1; size < whole.size(); ++size)
         accepted += ss::parse_services({ whole.data().begin(), whole.data().begin() + size }, parsed, error);
-    EXPECT_LE(accepted, 10u);
+    EXPECT_LE(accepted, 13u); // one fewer than there are blocks
 }
 
 TEST(IoFiles, ANameNobodyHasYetStaysAsAskedFor) {

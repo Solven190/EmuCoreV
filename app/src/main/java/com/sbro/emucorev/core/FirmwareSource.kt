@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 EmuCore Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 package com.sbro.emucorev.core
 
 enum class FirmwareKind {
@@ -58,6 +61,7 @@ object FirmwareSources {
 
     fun cloudflareRelayUrl(kind: FirmwareKind): String = "$CLOUDFLARE_RELAY_BASE_URL/firmware/${kind.name.lowercase()}"
 
-    /** Kept for existing callers: the original Cloudflare relay remains available. */
-    fun relayUrl(kind: FirmwareKind): String = cloudflareRelayUrl(kind)
+    /** Relays in the order they are asked when Sony's servers do not deliver. */
+    fun relayBranches(kind: FirmwareKind): List<List<String>> =
+        listOf(listOf(cloudflareRelayUrl(kind)), listOf(oracleRelayUrl(kind)))
 }

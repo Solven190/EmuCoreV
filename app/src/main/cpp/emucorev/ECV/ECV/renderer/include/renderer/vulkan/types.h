@@ -414,6 +414,11 @@ struct VKContext : public renderer::Context {
     uint32_t current_fb_width = 0;
     uint32_t current_fb_height = 0;
 
+    // The commands of the scene after the one that begins it, while it begins (null: unknown)
+    Command *scene_ahead_first = nullptr;
+    Command *scene_ahead_last = nullptr;
+    bool raw_dropped = false; // PipelineDsInfo::raw_dropped of the scene
+
     vk::ImageView current_color_raw_view = nullptr;
     vkutil::Image *current_color_raw_image = nullptr;
     vkutil::Image *shell_fetch_snapshot = nullptr;
@@ -467,8 +472,6 @@ struct VKContext : public renderer::Context {
     uint64_t visibility_activations_seen = 0;
     bool is_in_query = false;
     int current_query_idx = -1;
-    // region clip INSIDE: the rectangles outside the region, one draw per rectangle (count 0 for the other modes)
-    raster::Strips inside_clip;
     bool is_query_op_increment = false;
     // back face visibility state (current_query_idx / is_query_op_increment are the front face ones); -1: disabled
     int back_query_idx = -1;
@@ -589,6 +592,7 @@ struct VKContext : public renderer::Context {
         bool stencil_test = false;
         GxmStencilStateOp front_stencil{};
         GxmStencilStateOp back_stencil{};
+        bool stencil_values_new = false; // a reference or mask was recorded after them (sync_stencil_func)
         uint64_t vids_program_addr = 0;
         uint64_t vids_program_key = 0;
     };

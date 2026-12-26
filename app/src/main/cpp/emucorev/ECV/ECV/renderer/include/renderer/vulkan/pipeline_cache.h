@@ -79,6 +79,7 @@ struct PipelineDsInfo {
     vk::Format format = vk::Format::eUndefined;
     bool depth_test = true;
     bool stencil_test = true;
+    bool raw_dropped = false; // an F16F16F16F16 surface without its second copy as whole numbers (raw_copy_policy.h)
 };
 
 using PipelineCompileQueue = moodycamel::BlockingConcurrentQueue<CompileRequest *>;
@@ -96,9 +97,10 @@ struct FragmentVariantState {
     bool is_srgb = false; // shader interlock: the shader does the gamma correction
     bool mask_test = false;
     bool sampler_casts = false;
+    bool rounding_target = false; // the attachment rounds the colour (ROUNDING_TARGET_SPECIALIZATION_ID)
 
     uint32_t bits() const {
-        return (is_srgb ? 1u : 0u) | (mask_test ? 2u : 0u) | (sampler_casts ? 4u : 0u);
+        return (is_srgb ? 1u : 0u) | (mask_test ? 2u : 0u) | (sampler_casts ? 4u : 0u) | (rounding_target ? 8u : 0u);
     }
 };
 

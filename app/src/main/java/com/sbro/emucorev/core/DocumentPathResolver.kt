@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 EmuCore Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 package com.sbro.emucorev.core
 
 import android.content.Context
@@ -26,7 +29,7 @@ object DocumentPathResolver {
 
         val uri = rawPath.toUri()
         val directPath = resolveExternalStoragePath(uri)
-        if (directPath != null && File(directPath).canRead()) {
+        if (directPath != null && isReadable(directPath)) {
             return directPath
         }
 
@@ -36,7 +39,8 @@ object DocumentPathResolver {
         // byte-for-byte copy. Install payloads are game-sized, so an avoidable
         // copy costs the user gigabytes of duplicated storage.
         val treePath = findFileInPersistedTree(context, uri, fileName)
-        if (treePath != null) return treePath
+        // Access to the folder does not mean its files open by path: without it the file is copied.
+        if (treePath != null && isReadable(treePath)) return treePath
 
         if (copyToCache) {
             return copyUriToCache(context, uri, fileName)
@@ -63,6 +67,10 @@ object DocumentPathResolver {
             Log.w("DocumentPathResolver", "Failed to clean staged install file: $path", error)
         }
     }
+
+    /** Whether the file really opens: on some systems it only looks readable. */
+    private fun isReadable(path: String): Boolean =
+        runCatching { File(path).inputStream().use { it.read() >= 0 } }.getOrDefault(false)
 
     private fun copyUriToCache(context: Context, uri: Uri, fileName: String): String? {
         return try {

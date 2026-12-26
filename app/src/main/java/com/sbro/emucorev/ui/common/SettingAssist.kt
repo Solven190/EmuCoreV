@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 EmuCore Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 package com.sbro.emucorev.ui.common
 
 import kotlinx.coroutines.delay
@@ -88,7 +91,9 @@ fun TitleWithHelp(
     helpTitle: String = text,
     focusRequester: FocusRequester? = null,
     returnFocusRequester: FocusRequester? = null,
-    onResetToDefault: (() -> Unit)? = null
+    onResetToDefault: (() -> Unit)? = null,
+    /** False for a row that has no default to go back to. */
+    resetTip: Boolean = true
 ) {
     if (helpText == null) {
         Text(text = text, modifier = modifier, style = style, color = color, fontWeight = fontWeight, maxLines = maxLines, overflow = overflow)
@@ -107,7 +112,7 @@ fun TitleWithHelp(
             appendInlineContent(HELP_DOT_ID, "(?)")
         }
     }
-    val inline = remember(dot, density, helpTitle, helpText, focusRequester, returnFocusRequester, canReset) { mapOf(
+    val inline = remember(dot, density, helpTitle, helpText, focusRequester, returnFocusRequester, canReset, resetTip) { mapOf(
         HELP_DOT_ID to androidx.compose.foundation.text.InlineTextContent(
             androidx.compose.ui.text.Placeholder(
                 width = with(density) { (dot + 2.dp).toSp() },
@@ -121,7 +126,8 @@ fun TitleWithHelp(
                     description = helpText,
                     focusRequester = focusRequester,
                     returnFocusRequester = returnFocusRequester,
-                    onResetToDefault = if (canReset) ({ reset?.invoke() }) else null
+                    onResetToDefault = if (canReset) ({ reset?.invoke() }) else null,
+                    resetTip = resetTip
                 )
             }
         }
@@ -147,7 +153,8 @@ fun SettingHelpButton(
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
     returnFocusRequester: FocusRequester? = null,
-    onResetToDefault: (() -> Unit)? = null
+    onResetToDefault: (() -> Unit)? = null,
+    resetTip: Boolean = true
 ) {
     val showDialog = rememberSaveable(title, description) { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
@@ -211,7 +218,7 @@ fun SettingHelpButton(
                 TvHelpActions(title, onResetToDefault) { showDialog.value = false }
                 return@SettingsStyledDialog
             }
-            Surface(
+            if (resetTip) Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = neonShape(18.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.26f),

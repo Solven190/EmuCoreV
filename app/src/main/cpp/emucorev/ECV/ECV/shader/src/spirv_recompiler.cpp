@@ -136,7 +136,7 @@ struct TranslationState {
     spv::Id frag_coord_id = spv::NoResult;
     spv::Id front_facing_id = spv::NoResult;
     spv::Id point_coord_private_id = spv::NoResult;
-    spv::Id point_coord_input_id = spv::NoResult; // gl_PointCoord, copied (with the polygon mode flips) to the private variable the textures read
+    spv::Id point_coord_input_id = spv::NoResult; // gl_PointCoord, copied (as the polygon mode asks) to the private variable the textures read
     spv::Id render_info_id = spv::NoResult;
     std::vector<VarToReg> var_to_regs;
     std::vector<spv::Id> interfaces;
@@ -1122,6 +1122,9 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
         if (target_to_store.type == DataType::INT16 || target_to_store.type == DataType::UINT16)
             // a F16 cannot hold a INT16 or UINT16
             precision = spv::NoPrecision;
+        if (get_data_type_size(target_to_store.type) == 1)
+            // read as n / 255 exactly the bytes need no rounding (spirv_simplify.cpp drop_empty_steps); a half is only close to it
+            precision = spv::NoPrecision;
 
         auto store_source_result = [&](const bool direct_store = false) {
             if (source != spv::NoResult) {
@@ -1578,7 +1581,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_FRAG_UNIFORM_MEMBER(inv_frag_height);
         ADD_FRAG_UNIFORM_MEMBER(raw_cast_mask);
         ADD_FRAG_UNIFORM_MEMBER(dither_enabled);
-        ADD_FRAG_UNIFORM_MEMBER(point_flip_u);
+        ADD_FRAG_UNIFORM_MEMBER(point_uv_runs);
         ADD_FRAG_UNIFORM_MEMBER(point_flip_v);
 
 #undef ADD_FRAG_UNIFORM_MEMBER
@@ -2090,7 +2093,16 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
         spv::Id out = b.createVariable(precision, spv::StorageClassOutput, b.makeVectorType(b.makeFloatType(32), 4), "out_color");
         translate_state.interfaces.push_back(out);
         b.addDecoration(out, spv::DecorationLocation, 0);
-        b.createStore(color, out);
+        if (!translate_state.hints->fetch_as_one && !translate_state.hints->fetch_as_blend) { // those are blended
+            // the same colour twice here: simplify_spirv() finds the one before the last rounding, if there is one
+            const spv::Id rounds = b.makeBoolConstant(false, true);
+            b.addDecoration(rounds, spv::DecorationSpecId, static_cast<int>(ROUNDING_TARGET_SPECIALIZATION_ID));
+            b.addName(rounds, "rounding_target");
+            const spv::Id every = b.createCompositeConstruct(b.makeVectorType(b.makeBoolType(), 4), { rounds, rounds, rounds, rounds });
+            b.createStore(b.createTriOp(spv::OpSelect, b.getTypeId(color), every, color, color), out);
+        } else {
+            b.createStore(color, out);
+        }
 
         // the raw alias (colour attachment 1) exists only for an F16F16F16F16 surface (retrieve_render_pass / the MSAA pass /
         // dynamic rendering): any other target has no attachment at Location 1 (Undefined-Value-ShaderOutputNotConsumed)
@@ -2431,18 +2443,17 @@ static spv::Function *make_frag_initialize_function(spv::Builder &b, Translation
     back_disabled_cond_builder.makeEndIf();
 
     if (translate_state.point_coord_input_id != spv::NoResult && translate_state.point_coord_private_id != spv::NoResult) {
-        // x' = x + flip * (1 - 2x) per axis: PROVISIONAL point sprite coordinate modes of the polygon mode (raster_model.h)
+        // u' = u * runs, v' = v * runs + flip * (1 - 2v): the coordinate modes of the polygon mode (raster_model.h point_uv)
         const spv::Id f32 = b.makeFloatType(32);
         const spv::Id v2 = b.makeVectorType(f32, 2);
         const spv::Id point_coord = b.createLoad(translate_state.point_coord_input_id, spv::NoPrecision);
-        const spv::Id flip_u = b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translate_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_point_flip_u) }), spv::NoPrecision);
-        const spv::Id flip_v = b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translate_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_point_flip_v) }), spv::NoPrecision);
-        const auto flipped = [&](const unsigned comp, const spv::Id flip) {
-            const spv::Id x = b.createCompositeExtract(point_coord, f32, comp);
-            const spv::Id one_minus_2x = b.createBinOp(spv::OpFSub, f32, b.makeFloatConstant(1.0f), b.createBinOp(spv::OpFMul, f32, x, b.makeFloatConstant(2.0f)));
-            return b.createBinOp(spv::OpFAdd, f32, x, b.createBinOp(spv::OpFMul, f32, flip, one_minus_2x));
-        };
-        b.createStore(b.createCompositeConstruct(v2, { flipped(0, flip_u), flipped(1, flip_v) }), translate_state.point_coord_private_id);
+        const auto field = [&](const int id) { return b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, translate_state.render_info_id, { b.makeIntConstant(id) }), spv::NoPrecision); };
+        const spv::Id runs = field(FRAG_UNIFORM_point_uv_runs), flip = field(FRAG_UNIFORM_point_flip_v);
+        const spv::Id u = b.createCompositeExtract(point_coord, f32, 0), v = b.createCompositeExtract(point_coord, f32, 1);
+        const spv::Id one_minus_2v = b.createBinOp(spv::OpFSub, f32, b.makeFloatConstant(1.0f), b.createBinOp(spv::OpFMul, f32, v, b.makeFloatConstant(2.0f)));
+        b.createStore(b.createCompositeConstruct(v2, { b.createBinOp(spv::OpFMul, f32, u, runs),
+                                                         b.createBinOp(spv::OpFAdd, f32, b.createBinOp(spv::OpFMul, f32, v, runs), b.createBinOp(spv::OpFMul, f32, flip, one_minus_2v)) }),
+            translate_state.point_coord_private_id);
     }
 
     b.makeReturn(false);
@@ -2757,11 +2768,16 @@ GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &sha
     // registers become values, constants are computed, halves are saturated only where they can overflow (spirv_simplify.h)
     SimplifyOptions options;
     options.false_constants = program.is_fragment() && !hints.sampler_casts ? 1u << SAMPLER_CASTS_SPECIALIZATION_ID : 0u;
+    options.rounding_target_constant = ROUNDING_TARGET_SPECIALIZATION_ID;
     options.bounded_set = program.is_fragment() ? 3 : 2;
     const SceGxmTextureFormat *textures = program.is_fragment() ? hints.fragment_textures : hints.vertex_textures;
     for (uint32_t i = 0; i < SCE_GXM_MAX_TEXTURE_UNITS; i++)
         options.bounded_bindings |= texture_fits_half(textures[i]) ? 1u << i : 0u;
+    // a surface read through another format returns what the surface holds, not what the format could
+    for (uint32_t i = 0; program.is_fragment() && !hints.sampler_casts && i < SCE_GXM_MAX_TEXTURE_UNITS; i++)
+        options.unit_bindings |= texture_is_unit(textures[i]) ? 1u << i : 0u;
     options.unit_inputs = program.is_fragment() ? VARYING_COLOR_LOCATIONS : 0;
+    options.split_arrays = translation_state.constants.size == 0;
     SimplifyStats simplified;
     if (simplify && !shader.spirv.empty() && !simplify_spirv(shader.spirv, options, &simplified))
         LOG_WARN("Shader {} is not simplified: {}", shader_hash, simplified.refused);
@@ -2773,6 +2789,11 @@ GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &sha
             still_read |= translation_state.constants.computed;
         if (!done || (still_read & translation_state.constants.whole) || ((still_read & COMPUTED_BUFFER) && translation_state.constants.computed == 0))
             LOG_ERROR("Shader {} reads the constants of its draw from memory: {} buffers {:x} of {:x}", shader_hash, done, still_read, translation_state.constants.whole);
+        // only now the registers are copies of the uniform block and not of memory
+        if (done && simplified.arrays_in_memory != 0) {
+            options.split_arrays = true;
+            simplify_spirv(shader.spirv, options);
+        }
     }
     // asked for only after FetchLiftModule::can_blend said that it works for this program
     if (hints.fetch_as_blend && !shader.spirv.empty() && !make_fetch_blend(shader.spirv))

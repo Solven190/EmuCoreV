@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 EmuCore Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 package com.sbro.emucorev.ui.common
 
 import android.content.Context
@@ -149,6 +152,10 @@ private fun VideoBackground(file: File, modifier: Modifier) {
         modifier = modifier,
         factory = { ctx ->
             VideoView(ctx).also { view ->
+                // Only a picture behind the screen: it takes the focus by itself, and Android lights up what has it.
+                view.isFocusable = false
+                view.isFocusableInTouchMode = false
+                view.defaultFocusHighlightEnabled = false
                 videoViewHolder[0] = view
                 view.setOnPreparedListener { player: MediaPlayer ->
                     player.isLooping = true

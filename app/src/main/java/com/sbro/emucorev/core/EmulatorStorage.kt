@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 EmuCore Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 package com.sbro.emucorev.core
 
 import android.content.Context
@@ -158,6 +161,18 @@ object EmulatorStorage {
      */
     fun installStagingRoot(context: Context): File {
         return ensureDirectory(context, File(storageRoot(context), "cache/install_cache"))
+    }
+
+    /** Where a firmware package waits between its download and its installation. */
+    fun firmwareDownloadDirectory(context: Context): File =
+        File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir, "firmware-downloads")
+
+    /** Deletes [path] if it is a package this app downloaded, never a file of the user's. */
+    fun deleteDownloadedFirmware(context: Context, path: String) {
+        val _ = runCatching {
+            val file = File(path).canonicalFile
+            if (file.parentFile == firmwareDownloadDirectory(context).canonicalFile) file.delete()
+        }
     }
 
     fun prepareRuntime(context: Context) {

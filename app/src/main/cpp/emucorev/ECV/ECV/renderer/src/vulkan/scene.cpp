@@ -917,9 +917,9 @@ static void fill_frag_ublock(VKContext &context) {
     frag_ublock.writing_mask = context.record.writing_mask;
     frag_ublock.res_multiplier = context.state.res_multiplier;
     frag_ublock.dither_enabled = context.record.color_surface.dither ? 1.0f : 0.0f;
-    const raster::PointUvFlip point_flip = raster::point_uv_flip(context.record.front_polygon_mode);
-    frag_ublock.point_flip_u = point_flip.flip_u ? 1.0f : 0.0f;
-    frag_ublock.point_flip_v = point_flip.flip_v ? 1.0f : 0.0f;
+    const raster::PointUv point_uv = raster::point_uv(context.record.front_polygon_mode);
+    frag_ublock.point_uv_runs = point_uv.runs ? 1.0f : 0.0f;
+    frag_ublock.point_flip_v = point_uv.flip_v ? 1.0f : 0.0f;
     frag_ublock.use_raw_image = (context.state.features.preserve_f16_nan_as_u16
                                     && context.record.color_base_format == SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16
                                     && context.state.surface_cache.current_surface_raw_is_valid())
@@ -1059,9 +1059,10 @@ static shader::FetchLift decide_fetch_lift_impl(VKContext &context, MemState &me
     io.block_decides_per_draw = false;
     io.block_draw_data = Block::get_constants_offset(buffer_count);
     // the analysis runs the colour path only: the mask test and the shader gamma (interlock only) are off. A sampled colour is unknown to it
-    // with and without the cast corrections.
+    // with and without the cast corrections. A colour that is blended is rounded by the program.
     io.spec_constant = [](uint32_t spec_id, uint32_t &value) {
-        if (spec_id != shader::MASK_TEST_SPECIALIZATION_ID && spec_id != shader::GAMMA_CORRECTION_SPECIALIZATION_ID && spec_id != shader::SAMPLER_CASTS_SPECIALIZATION_ID)
+        if (spec_id != shader::MASK_TEST_SPECIALIZATION_ID && spec_id != shader::GAMMA_CORRECTION_SPECIALIZATION_ID && spec_id != shader::SAMPLER_CASTS_SPECIALIZATION_ID
+            && spec_id != shader::ROUNDING_TARGET_SPECIALIZATION_ID)
             return false;
         value = 0;
         return true;
@@ -1215,6 +1216,20 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         prof_draw(prof::SK_MASK_UPDATE);
 #endif
         return;
+    }
+
+    // lines and points whose polygon mode asks for another object are not drawn on the console either
+    if (type == SCE_GXM_PRIMITIVE_LINES || type == SCE_GXM_PRIMITIVE_POINTS) {
+        const SceGxmPolygonMode mode = context.record.front_polygon_mode;
+        const SceGxmProgram *const program = renderer::get_program(*vert_program, mem);
+        const bool sized = program && (gxp::get_vertex_outputs(*program) & SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE);
+        if (raster::object_of(type, mode, sized) == raster::Object::Nothing) {
+            LOG_INFO_ONCE("Primitive {:x} under polygon mode {:x}: nothing to draw", fmt::underlying(type), fmt::underlying(mode));
+#if ECV_LAB_PROF
+            prof_draw(prof::SK_NONE);
+#endif
+            return;
+        }
     }
 
     // the fragment shader reads (0,0,0,1) for an input the vertex program does not write (hints.vertex_output_mask)
@@ -1766,7 +1781,10 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             const GxmStencilStateOp front_op = rec.front_stencil_state_op;
             const GxmStencilStateOp back_op = (rec.two_sided == SCE_GXM_TWO_SIDED_ENABLED) ? rec.back_stencil_state_op : rec.front_stencil_state_op;
 
-            if (first || eds.stencil_test != stencil_test) {
+            // a new reference may have taken the test and the operations with it (gpu_caps.h)
+            const bool all = first || (eds.stencil_values_new && context.state.stencil_ops_lost_with_reference);
+            eds.stencil_values_new = false;
+            if (all || eds.stencil_test != stencil_test) {
                 context.render_cmd.setStencilTestEnableEXT(stencil_test ? VK_TRUE : VK_FALSE);
                 eds.stencil_test = stencil_test;
 #if ECV_LAB_PROF
@@ -1774,7 +1792,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 #endif
             }
             if (front_op == back_op) {
-                if (first || eds.front_stencil != front_op || eds.back_stencil != back_op) {
+                if (all || eds.front_stencil != front_op || eds.back_stencil != back_op) {
                     context.render_cmd.setStencilOpEXT(vk::StencilFaceFlagBits::eFrontAndBack,
                         translate_stencil_op(front_op.stencil_fail), translate_stencil_op(front_op.depth_pass),
                         translate_stencil_op(front_op.depth_fail), translate_stencil_func(front_op.func));
@@ -1785,7 +1803,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 #endif
                 }
             } else {
-                if (first || eds.front_stencil != front_op) {
+                if (all || eds.front_stencil != front_op) {
                     context.render_cmd.setStencilOpEXT(vk::StencilFaceFlagBits::eFront,
                         translate_stencil_op(front_op.stencil_fail), translate_stencil_op(front_op.depth_pass),
                         translate_stencil_op(front_op.depth_fail), translate_stencil_func(front_op.func));
@@ -1794,7 +1812,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
                     sets++;
 #endif
                 }
-                if (first || eds.back_stencil != back_op) {
+                if (all || eds.back_stencil != back_op) {
                     context.render_cmd.setStencilOpEXT(vk::StencilFaceFlagBits::eBack,
                         translate_stencil_op(back_op.stencil_fail), translate_stencil_op(back_op.depth_pass),
                         translate_stencil_op(back_op.depth_fail), translate_stencil_func(back_op.func));
@@ -1834,15 +1852,16 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     const auto issue_draw = [&]() {
         uint32_t step = 0, size = 0, min_size = 0;
         switch (type) {
-        case SCE_GXM_PRIMITIVE_TRIANGLES:
-        case SCE_GXM_PRIMITIVE_TRIANGLE_EDGES: step = size = min_size = 3; break;
+        case SCE_GXM_PRIMITIVE_TRIANGLES: step = size = min_size = 3; break;
+        case SCE_GXM_PRIMITIVE_TRIANGLE_EDGES: step = 4, size = min_size = 3; break; // the fourth index marks edges
         case SCE_GXM_PRIMITIVE_TRIANGLE_STRIP: step = 2, size = 4, min_size = 3; break;
         case SCE_GXM_PRIMITIVE_LINES: step = size = min_size = 2; break;
         case SCE_GXM_PRIMITIVE_POINTS: step = size = min_size = 1; break;
         default: break;
         }
         const uint32_t total = static_cast<uint32_t>(count);
-        if (!serialize_prims || (instance_count <= 1 && (step == 0 || total <= size))) {
+        const bool one_by_one = serialize_prims || type == SCE_GXM_PRIMITIVE_TRIANGLE_EDGES;
+        if (!one_by_one || (instance_count <= 1 && (step == 0 || total <= size))) {
             if (serialize_prims && prims_issued)
                 fbfetch_self_dependency(context);
             prims_issued = true;
@@ -1852,7 +1871,8 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
 #endif
             return;
         }
-        LOG_INFO_ONCE("Framebuffer fetch without in-draw order: fetching draws are issued one primitive at a time");
+        if (serialize_prims)
+            LOG_INFO_ONCE("Framebuffer fetch without in-draw order: fetching draws are issued one primitive at a time");
         for (uint32_t n = 0; n < instance_count; n++) {
             const uint32_t inst = prof_reverse_fetch ? instance_count - 1 - n : n;
             if (step == 0) {
@@ -1889,7 +1909,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             const uint32_t last = total >= min_size ? (total - min_size) / step * step : 0;
             for (uint32_t k = 0; k * step + min_size <= total; k++) {
                 const uint32_t i = prof_reverse_fetch ? last - k * step : k * step;
-                if (prims_issued)
+                if (serialize_prims && prims_issued)
                     fbfetch_self_dependency(context);
                 prims_issued = true;
                 context.render_cmd.drawIndexed(std::min(size, total - i), 1, i, 0, inst);
@@ -1936,30 +1956,18 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         brush = raster::line_brush(line_pixels);
         LOG_INFO_ONCE("Wide lines without the wideLines feature: drawn as a brush of {} shifted lines", brush.size());
     }
-    // Region clip INSIDE: one draw per rectangle of the target outside the region
-    const bool clip_inside = context.record.region_clip_mode == SCE_GXM_REGION_CLIP_INSIDE;
-    const uint32_t strip_count = clip_inside ? context.inside_clip.count : 1;
-
-    for (uint32_t strip = 0; strip < strip_count; strip++) {
-        if (clip_inside) {
-            const raster::Rect &r = context.inside_clip.rect[strip];
-            context.render_cmd.setScissor(0, vk::Rect2D{ { r.x, r.y }, { r.w, r.h } });
-        }
-        if (brush.empty()) {
+    if (brush.empty()) {
+        draw_faces();
+    } else {
+        for (const raster::Offset &offset : brush) {
+            vk::Viewport shifted = context.viewport;
+            shifted.x += offset.x;
+            shifted.y += offset.y;
+            context.render_cmd.setViewport(0, shifted);
             draw_faces();
-        } else {
-            for (const raster::Offset &offset : brush) {
-                vk::Viewport shifted = context.viewport;
-                shifted.x += offset.x;
-                shifted.y += offset.y;
-                context.render_cmd.setViewport(0, shifted);
-                draw_faces();
-            }
-            context.render_cmd.setViewport(0, context.viewport);
         }
+        context.render_cmd.setViewport(0, context.viewport);
     }
-    if (clip_inside)
-        context.render_cmd.setScissor(0, context.scissor);
 #if ECV_LAB_PROF
     prof_draw(prof::SK_NONE); // issued (recorded after the issue: the pass it went into is known)
 #endif

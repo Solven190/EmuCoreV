@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 EmuCore Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 package com.sbro.emucorev.ui.settings
 
 import com.sbro.emucorev.ui.common.tvFocusFrame
@@ -52,6 +55,7 @@ import com.sbro.emucorev.data.GameMenuMotions
 import com.sbro.emucorev.ui.common.FadingLazyRow
 import com.sbro.emucorev.ui.emulation.enterTransition
 import com.sbro.emucorev.ui.emulation.exitTransition
+import com.sbro.emucorev.ui.emulation.gameMenuSideIsRight
 import com.sbro.emucorev.ui.theme.neon.neonShape
 import com.sbro.emucorev.ui.theme.style.Surface
 import kotlinx.coroutines.delay
@@ -175,8 +179,8 @@ private fun MotionMiniature(spec: GameMenuMotionSpec, open: Boolean, selected: B
             ) {
                 AnimatedVisibility(
                     visible = open,
-                    enter = spec.enterTransition(),
-                    exit = spec.exitTransition(),
+                    enter = spec.enterTransition(gameMenuSideIsRight()),
+                    exit = spec.exitTransition(gameMenuSideIsRight()),
                     modifier = Modifier.fillMaxHeight()
                 ) {
                     Column(

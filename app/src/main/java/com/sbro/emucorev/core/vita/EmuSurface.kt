@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 EmuCore Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 package com.sbro.emucorev.core.vita
 
 import android.content.Context
@@ -41,6 +44,8 @@ class EmuSurface(context: Context) : SurfaceView(context),
 
     init {
         holder.addCallback(this)
+        // The picture must not get Android's light overlay while it has the focus.
+        defaultFocusHighlightEnabled = false
         isFocusable = true
         isFocusableInTouchMode = true
         requestFocus()

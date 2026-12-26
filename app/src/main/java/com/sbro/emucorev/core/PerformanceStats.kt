@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 EmuCore Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 package com.sbro.emucorev.core
 
 import android.content.Context
@@ -22,7 +25,9 @@ data class NativePerformanceStats(
     val core: String? = null,
     val width: Int? = null,
     val height: Int? = null,
-    val paused: Boolean = false
+    val paused: Boolean = false,
+    /** How long the GPU worked for the emulator since the game was started, as the renderer sees it. */
+    val gpuBusyMs: Long? = null
 )
 
 data class PerformanceStatsSample(
@@ -30,6 +35,8 @@ data class PerformanceStatsSample(
     val cpuPercent: Double? = null,
     val cpuModel: String? = null,
     val gpuPercent: Double? = null,
+    /** The clock [gpuPercent] was measured at. The driver lowers it while there is little to do, so 70 % of a low clock is far from the limit. */
+    val gpuClock: GpuClock? = null,
     val memoryMiB: Double? = null,
     val batteryCelsius: Double? = null,
     val thermalStatus: Int? = null
@@ -41,10 +48,16 @@ internal fun parseNativePerformanceStats(text: String): NativePerformanceStats =
         ?.takeIf { it in 1..Int.MAX_VALUE }?.toInt()
     fun name(key: String) = (json.opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
     NativePerformanceStats(positive("fps"), positive("frameMs"), PerformanceHardwareLabels.gpu(name("gpu"), null)?.text, name("core"),
-        positive("width"), positive("height"), json.optBoolean("paused", false))
+        positive("width"), positive("height"), json.optBoolean("paused", false),
+        (json.opt("gpuBusyMs") as? Number)?.toLong()?.takeIf { it >= 0 })
 }.getOrDefault(NativePerformanceStats())
 
-/** App CPU time divided by elapsed time and logical core count; not a guest CPU usage estimate. */
+data class GpuClock(val mhz: Int, val highestMhz: Int?)
+
+/**
+ * App CPU time divided by elapsed time and logical core count; not a guest CPU usage estimate.
+ * With one core it is the busy share of anything that reports its busy time, such as the GPU.
+ */
 internal class ProcessCpuMeter(private val cores: Int) {
     private var previous: Pair<Long, Long>? = null
     fun sample(wallMs: Long, processMs: Long): Double? {
@@ -65,6 +78,13 @@ internal fun parseKgslBusyPercent(text: String): Double? {
     return busy.toDouble() / total * 100
 }
 
+/** Both in Hz, as KGSL gives them; null when the clock is unreadable or makes no sense. */
+internal fun parseKgslClock(current: String?, highest: String?): GpuClock? {
+    fun mhz(text: String?) = text?.trim()?.toLongOrNull()?.div(1_000_000)?.takeIf { it in 1..10_000 }?.toInt()
+    val now = mhz(current) ?: return null
+    return GpuClock(now, mhz(highest)?.takeIf { it >= now })
+}
+
 @Keep
 object PerformanceStatsBridge {
     @Keep private external fun nativeSnapshot(): String
@@ -79,7 +99,10 @@ object PerformanceStatsBridge {
 class PerformanceStatsSampler(context: Context) {
     private val context = context.applicationContext
     private val cpu = ProcessCpuMeter(Runtime.getRuntime().availableProcessors())
+    private val rendererGpu = ProcessCpuMeter(1)
     private val gpuBusy = File("/sys/class/kgsl/kgsl-3d0/gpubusy")
+    private val gpuClock = File("/sys/class/kgsl/kgsl-3d0/gpuclk")
+    private val gpuHighestClock = File("/sys/class/kgsl/kgsl-3d0/max_gpuclk")
     private val statusFile = File("/proc/self/status")
 
     suspend fun sample(): PerformanceStatsSample = withContext(Dispatchers.IO) {
@@ -95,10 +118,12 @@ class PerformanceStatsSampler(context: Context) {
         val thermal = if (Build.VERSION.SDK_INT >= 29) runCatching {
             context.getSystemService(PowerManager::class.java)?.currentThermalStatus?.takeIf { it in 0..6 }
         }.getOrNull() else null
-        // Read only this documented KGSL interface. Other GPU drivers/denied access remain unavailable.
-        val gpu = runCatching { gpuBusy.bufferedReader().use { it.readLine()?.let(::parseKgslBusyPercent) } }.getOrNull()
+        // The documented KGSL interface counts the work of every app. Where there is none (Mali) or it may not be read, the renderer knows its own.
+        val ownGpu = native.gpuBusyMs?.let { rendererGpu.sample(SystemClock.elapsedRealtime(), it) }
+        val gpu = runCatching { gpuBusy.bufferedReader().use { it.readLine()?.let(::parseKgslBusyPercent) } }.getOrNull() ?: ownGpu
+        val clock = if (gpu == null) null else parseKgslClock(runCatching { gpuClock.readText() }.getOrNull(), runCatching { gpuHighestClock.readText() }.getOrNull())
         PerformanceStatsSample(native, cpu.sample(SystemClock.elapsedRealtime(), android.os.Process.getElapsedCpuTime()),
-            DeviceGpuInfoProvider.cpuName(), gpu, memory, battery, thermal)
+            DeviceGpuInfoProvider.cpuName(), gpu, clock, memory, battery, thermal)
     }
 }
 
