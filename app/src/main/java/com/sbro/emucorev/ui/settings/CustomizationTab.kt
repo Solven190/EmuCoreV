@@ -84,7 +84,7 @@ import com.sbro.emucorev.data.VitaCoverStyle
 import com.sbro.emucorev.data.CustomizationSettings
 import com.sbro.emucorev.data.TouchControlVisualStyle
 import com.sbro.emucorev.ui.common.SectionCard
-import com.sbro.emucorev.ui.common.GameCoverAspectRatio
+import com.sbro.emucorev.ui.common.rememberGameCoverAspectRatio
 import com.sbro.emucorev.ui.common.horizontalBleed
 import com.sbro.emucorev.ui.common.rememberDebouncedClick
 import com.sbro.emucorev.ui.theme.ThemeMode
@@ -619,7 +619,7 @@ private fun CustomizationPreview(settings: CustomizationSettings, libraryContent
                         Surface(
                             modifier = Modifier
                                 .width(52.dp * coverScale)
-                                .aspectRatio(GameCoverAspectRatio),
+                                .aspectRatio(rememberGameCoverAspectRatio()),
                             shape = neonShape(12.dp),
                             color = colors[index % colors.size]
                         ) {}
