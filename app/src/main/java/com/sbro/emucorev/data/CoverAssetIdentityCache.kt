@@ -19,7 +19,7 @@ internal class CoverAssetIdentityCache(
 
     fun remember(titleId: String, asset: VitaCoverAsset) {
         val serial = VitaCoverIndex.normalizeTitleId(titleId) ?: return
-        val value = listOf(fingerprint, serial, asset.revision, asset.igdbId, asset.sha256).joinToString("|")
+        val value = listOf(fingerprint, serial, asset.revision, asset.igdbId, asset.sha256.orEmpty()).joinToString("|")
         val key = key(serial, asset.style)
         if (read(key) != value) write(key, value)
     }

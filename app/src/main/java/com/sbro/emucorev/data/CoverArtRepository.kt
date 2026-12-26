@@ -113,7 +113,10 @@ class CoverArtRepository private constructor(context: Context) {
     ): ResolvedVitaCover = withContext(Dispatchers.IO) {
         val request = Request(titleId, igdbId, candidatePath, fallbackIconPath,
             styleOverride ?: style.value, cacheVersion.value)
-        val serialOnly = titleId != null && igdbId == null && candidatePath.isNullOrBlank()
+        // The identity cache stores indexed assets; flat covers resolve through HexFlow first,
+        // so only 3D lookups use it.
+        val serialOnly = titleId != null && igdbId == null && candidatePath.isNullOrBlank() &&
+            request.style == VitaCoverStyle.THREE_D
         val known = if (serialOnly) identities.find(titleId, request.style) else null
         val resolver = VitaCoverResolver(index, cache, gameArtwork, ::usableLocalArtwork)
         val result = if (serialOnly && identities.isKnownMissing(titleId, request.style)) {
@@ -152,7 +155,15 @@ class CoverArtRepository private constructor(context: Context) {
         if (candidatePath != null && !VitaCoverIndex.isManagedRemoteUrl(candidatePath) &&
             !cache.isManagedPath(VitaCoverResolver.localFile(candidatePath)?.path ?: candidatePath) &&
             usableLocalArtwork(candidatePath)) return@withContext null
-        index.find(titleId, igdbId, candidatePath, styleOverride ?: style.value)?.url
+        val effectiveStyle = styleOverride ?: style.value
+        val indexed = index.find(titleId, igdbId, candidatePath, effectiveStyle)
+        if (effectiveStyle == VitaCoverStyle.FLAT) {
+            val serials = titleId?.let { listOf(it) }
+                ?: indexed?.let { index.serialsForIgdbId(it.igdbId) }
+                ?: emptyList()
+            serials.firstNotNullOfOrNull { VitaCoverIndex.hexFlowFlat(it, indexed?.igdbId ?: 0) }?.url
+                ?: indexed?.url
+        } else indexed?.url
     }
 
     suspend fun clearManagedCache(): CoverCacheClearResult = try {

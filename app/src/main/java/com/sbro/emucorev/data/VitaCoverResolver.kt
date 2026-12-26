@@ -37,13 +37,27 @@ internal class VitaCoverResolver(
         val custom = candidatePath?.takeIf { it.isNotBlank() && isLocal(it) &&
             !cache.isManagedPath(localFile(it)?.path ?: it) && !sameLocal(it, fallbackIconPath) && usableLocal(it) }
         if (custom != null) return ResolvedVitaCover(custom)
-        val asset = index.find(titleId, igdbId, candidatePath, style)
-        if (asset != null) {
+        val indexed = index.find(titleId, igdbId, candidatePath, style)
+        // Flat covers prefer HexFlow, matched by exact title ID (the supplied serial, or every
+        // reviewed regional serial of the indexed game); the indexed flat cover is the fallback.
+        // 3D covers are unchanged.
+        val assets = buildList {
+            if (style == VitaCoverStyle.FLAT) {
+                val serials = titleId?.let { listOf(it) }
+                    ?: indexed?.let { index.serialsForIgdbId(it.igdbId) }
+                    ?: emptyList()
+                serials.mapNotNull { VitaCoverIndex.hexFlowFlat(it, indexed?.igdbId ?: 0) }
+                    .forEach(::add)
+            }
+            indexed?.let(::add)
+        }
+        for (asset in assets) {
             (if (cachedOnly) cache.findCached(asset) else cache.resolve(asset))?.let { file ->
-                return ResolvedVitaCover(file.absolutePath, style == VitaCoverStyle.THREE_D, asset.igdbId, asset.url)
+                return ResolvedVitaCover(file.absolutePath, style == VitaCoverStyle.THREE_D,
+                    asset.igdbId.takeIf { it > 0 }, asset.url)
             }
         }
-        return gameFallback(titleId, fallbackIconPath, repositoryPending = asset != null, cachedOnly = cachedOnly)
+        return gameFallback(titleId, fallbackIconPath, repositoryPending = assets.isNotEmpty(), cachedOnly = cachedOnly)
     }
 
     /**
