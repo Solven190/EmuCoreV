@@ -81,6 +81,17 @@ class VitaCoverIndexTest {
             assertNull(index(json).find(igdbId = 42))
         }
     }
+    @Test fun hexFlowFlatCoverUsesExactTitleIdAndPinnedRevision() {
+        val cover = VitaCoverIndex.hexFlowFlat("pcsa-00001", 42)!!
+        assertEquals(VitaCoverSource.HEXFLOW, cover.source)
+        assertEquals(VitaCoverStyle.FLAT, cover.style)
+        assertTrue(cover.url.startsWith("https://raw.githubusercontent.com/Andiweli/HexFlow-Covers/"))
+        assertTrue(cover.url.endsWith("/Covers/PSVita/PCSA00001.png"))
+        assertNull(cover.sha256)
+        assertNull(VitaCoverIndex.hexFlowFlat("../PCSA00001"))
+        assertNull(VitaCoverIndex.hexFlowFlat(null))
+        assertTrue(VitaCoverIndex.isManagedRemoteUrl(cover.url))
+    }
     @Test fun conflictingNormalizedSerialsRejectBothMappings() {
         val json = fixture()
         json.getJSONObject("serials").put("pcsa-00001", "43")
