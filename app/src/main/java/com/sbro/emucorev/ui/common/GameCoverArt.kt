@@ -51,7 +51,23 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
+/** 3D box artwork canvas. */
 const val GameCoverAspectRatio: Float = 2f / 3f
+
+/** HexFlow flat covers are 250x320; their frame matches the artwork exactly. */
+const val FlatGameCoverAspectRatio: Float = 250f / 320f
+
+fun gameCoverAspectRatio(style: VitaCoverStyle): Float =
+    if (style == VitaCoverStyle.FLAT) FlatGameCoverAspectRatio else GameCoverAspectRatio
+
+/** Frame ratio for the current cover style, so flat covers fill their frame with no bars. */
+@Composable
+fun rememberGameCoverAspectRatio(styleOverride: VitaCoverStyle? = null): Float {
+    val app = LocalContext.current.applicationContext
+    val repository = remember(app) { CoverArtRepository.get(app) }
+    val sharedStyle by repository.style.collectAsState()
+    return gameCoverAspectRatio(styleOverride ?: sharedStyle)
+}
 
 private val coverLoads = CoverLoadCoordinator()
 private val bitmapGeneration = CoverImageCacheGeneration()
@@ -80,9 +96,10 @@ fun GameCoverArt(
     val cacheVersion by repository.cacheVersion.collectAsState()
     val memoryVersion by bitmapGeneration.version.collectAsState()
     val style = styleOverride ?: sharedStyle
-    BoxWithConstraints(modifier.aspectRatio(GameCoverAspectRatio)) {
+    val aspectRatio = gameCoverAspectRatio(style)
+    BoxWithConstraints(modifier.aspectRatio(aspectRatio)) {
     val decodeWidth = CoverImagePolicy.decodeWidthForCanvas(constraints.maxWidth)
-    val decodeHeight = decodeWidth * 3 / 2
+    val decodeHeight = (decodeWidth / aspectRatio).toInt()
     var artwork by remember(titleId, igdbId, coverPath, fallbackIconPath, style, artworkVersion, cacheVersion, memoryVersion, decodeWidth) {
         val resolved = repository.peekResolvedCover(titleId, igdbId, coverPath, fallbackIconPath, style)
         val bitmap = resolved?.path?.let { path ->
