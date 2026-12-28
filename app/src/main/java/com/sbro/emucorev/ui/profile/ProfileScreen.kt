@@ -164,7 +164,7 @@ import com.sbro.emucorev.data.ProfileFeedEvent
 import com.sbro.emucorev.data.ProfileFriendship
 import com.sbro.emucorev.data.FriendshipStatus
 import com.sbro.emucorev.ui.common.GameCoverArt
-import com.sbro.emucorev.ui.common.GameCoverAspectRatio
+import com.sbro.emucorev.ui.common.rememberGameCoverAspectRatio
 import com.sbro.emucorev.data.VitaCoverIndex
 import androidx.compose.ui.graphics.RectangleShape
 import com.sbro.emucorev.ui.common.PremiumLoadingAnimation
@@ -1321,7 +1321,7 @@ private fun TrophySetRow(stat: PlayerTrophyStat, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                modifier = Modifier.width(48.dp).aspectRatio(GameCoverAspectRatio),
+                modifier = Modifier.width(48.dp).aspectRatio(rememberGameCoverAspectRatio()),
                 shape = RectangleShape,
                 color = Color.Transparent
             ) {
@@ -2473,7 +2473,7 @@ private fun FavoriteGamesShowcase(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(GameCoverAspectRatio),
+                            .aspectRatio(rememberGameCoverAspectRatio()),
                         shape = RectangleShape,
                         color = Color.Transparent
                     ) {
@@ -2820,7 +2820,7 @@ private fun ProShowcaseGameChoice(
         ) {
             ProfileCoverArt(path = game.coverArtPath, titleId = game.serial, title = game.title, modifier = Modifier
                     .width(42.dp)
-                    .aspectRatio(GameCoverAspectRatio))
+                    .aspectRatio(rememberGameCoverAspectRatio()))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = game.title,
@@ -3236,7 +3236,7 @@ private fun GamePlayStatRow(
             ) {
                 ProfileCoverArt(path = game.coverArtPath, titleId = game.serial, title = game.title, modifier = Modifier
                         .width(84.dp)
-                        .aspectRatio(GameCoverAspectRatio))
+                        .aspectRatio(rememberGameCoverAspectRatio()))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = game.title,
@@ -3312,7 +3312,7 @@ private fun GamePlayStatSkeletonRow() {
                 SkeletonBlock(
                     modifier = Modifier
                         .width(84.dp)
-                        .aspectRatio(GameCoverAspectRatio)
+                        .aspectRatio(rememberGameCoverAspectRatio())
                 )
                 Column(
                     modifier = Modifier.weight(1f),
@@ -3541,7 +3541,7 @@ private fun RecentGamesCard(
                         ) {
                             ProfileCoverArt(path = game.coverArtPath, titleId = game.serial, title = game.title, modifier = Modifier
                                     .fillMaxWidth()
-                                    .aspectRatio(GameCoverAspectRatio))
+                                    .aspectRatio(rememberGameCoverAspectRatio()))
                         }
                         Text(
                             text = game.title,
@@ -3589,7 +3589,7 @@ private fun RecentGamesSkeletonCard() {
                         SkeletonBlock(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(GameCoverAspectRatio)
+                                .aspectRatio(rememberGameCoverAspectRatio())
                         )
                         SkeletonBlock(
                             modifier = Modifier
@@ -3829,7 +3829,7 @@ private fun ProfileCoverArt(
             contentDescription = title,
             fallbackLabel = title,
             contentScale = ContentScale.Fit,
-            modifier = modifier.aspectRatio(GameCoverAspectRatio)
+            modifier = modifier.aspectRatio(rememberGameCoverAspectRatio())
         )
     } else {
         GameCoverArt(
