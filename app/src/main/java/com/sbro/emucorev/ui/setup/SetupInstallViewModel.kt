@@ -4,6 +4,7 @@
 package com.sbro.emucorev.ui.setup
 
 import android.app.Application
+import android.net.Uri
 import android.os.StatFs
 import android.util.Log
 import androidx.annotation.StringRes
@@ -30,6 +31,7 @@ import com.sbro.emucorev.core.InstallerExpansionFailure
 import com.sbro.emucorev.core.InstallerPackageCandidate
 import com.sbro.emucorev.core.InstallerPackageKind
 import com.sbro.emucorev.core.NativeArchiveExpander
+import com.sbro.emucorev.core.PortDataImporter
 import com.sbro.emucorev.core.InstallerArchiveNativeFailure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
@@ -47,7 +49,8 @@ enum class InstallOperation {
     License,
     Content,
     Pkg,
-    Dlc
+    Dlc,
+    PortData
 }
 
 enum class InstallStatus {
@@ -435,6 +438,55 @@ class SetupInstallViewModel(application: Application) : AndroidViewModel(applica
                 finishSuccess(appContext.getString(R.string.install_dialog_dlc_done))
             } else {
                 finishError(appContext.getString(R.string.install_dialog_dlc_failed))
+            }
+        }
+    }
+
+    /** Imports a homebrew port data folder into `ux0:data/`; see PortDataImporter. */
+    fun importPortData(uriString: String, folder: Boolean) {
+        runInstall(InstallOperation.PortData) {
+            _uiState.value = _uiState.value.copy(
+                cancellable = true,
+                progress = -1f,
+                detail = appContext.getString(R.string.install_dialog_port_data_preparing)
+            )
+            try {
+                val uri = Uri.parse(uriString)
+                val progress = PortDataImporter.Progress { copied, total, path ->
+                    _uiState.value = _uiState.value.copy(
+                        progress = if (total > 0) {
+                            (copied * 100f / total).coerceIn(0f, 100f)
+                        } else {
+                            -1f
+                        },
+                        detail = appContext.getString(
+                            R.string.install_dialog_port_data_copying,
+                            path,
+                            copied / (1024L * 1024L)
+                        )
+                    )
+                }
+                val result = if (folder) {
+                    PortDataImporter.importFolder(appContext, uri, progress)
+                } else {
+                    PortDataImporter.importZip(appContext, uri, progress)
+                }
+                finishSuccess(
+                    appContext.getString(
+                        R.string.install_dialog_port_data_done,
+                        result.folderName,
+                        result.fileCount
+                    )
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                finishCancelled()
+            } catch (error: Exception) {
+                Log.w(TAG, "Port data import failed", error)
+                _uiState.value = _uiState.value.copy(detail = null)
+                finishError(
+                    appContext.getString(R.string.install_dialog_port_data_failed),
+                    error.message
+                )
             }
         }
     }
