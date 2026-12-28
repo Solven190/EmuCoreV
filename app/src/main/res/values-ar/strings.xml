@@ -586,6 +586,11 @@
     <string name="install_dialog_firmware_default_version">البنية المحددة</string>
     <string name="install_dialog_pkg_done">تم تثبيت PKG بنجاح.</string>
     <string name="install_dialog_title_dlc">جارٍ تثبيت DLC</string>
+    <string name="install_dialog_title_port_data">جارٍ استيراد بيانات البورت</string>
+    <string name="install_dialog_port_data_preparing">جارٍ تجهيز استيراد بيانات البورت…</string>
+    <string name="install_dialog_port_data_copying">%1$s (تم نسخ %2$d ميجابايت)</string>
+    <string name="install_dialog_port_data_done">تم استيراد بيانات البورت إلى ux0:data/%1$s (%2$d ملف).</string>
+    <string name="install_dialog_port_data_failed">فشل استيراد بيانات البورت.</string>
     <string name="install_dialog_dlc_done">تم تثبيت DLC بنجاح.</string>
     <string name="install_dialog_dlc_failed">فشل تثبيت DLC.</string>
     <string name="install_dialog_dlc_not_dlc">هذا الملف ليس حزمة DLC. استخدم تثبيت PKG للألعاب والتحديثات.</string>
@@ -594,6 +599,11 @@
     <string name="install_choice_dlc_body">تثبيت محتوى إضافي للعبة. تُوضع حزمة DLC تلقائيًا في مجلد addcont الخاص باللعبة.</string>
     <string name="install_choice_dlc_button">تثبيت DLC (PKG)</string>
     <string name="install_choice_dlc_note">قد يحتاج DLC المشفَّر إلى ترخيصه: أضِفه بالأعلى أو الصق مفتاح zRIF في قسم PKG.</string>
+    <string name="install_choice_port_data_title">بيانات البورت</string>
+    <string name="install_choice_port_data_body">استيراد مجلد البيانات الذي يحتاجه بورت هومبرو، من ملف ZIP أو من مجلد. يوضع تلقائيًا في ux0:data.</string>
+    <string name="install_choice_port_data_zip_button">استيراد ZIP</string>
+    <string name="install_choice_port_data_folder_button">استيراد مجلد</string>
+    <string name="install_choice_port_data_note">ثبّت ملف VPK الخاص بالبورت أولًا. استيراد بيانات موجودة يستبدلها.</string>
     <string name="detail_install_dlc">تثبيت DLC</string>
     <string name="setup_title">تثبيت الألعاب</string>
     <string name="setup_subtitle">تثبيت البرامج الثابتة، الألعاب، وحزم PKG.</string>
