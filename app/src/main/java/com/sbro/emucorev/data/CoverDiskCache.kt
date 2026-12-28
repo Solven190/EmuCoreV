@@ -205,7 +205,7 @@ class CoverDiskCache(
     /** Connectivity regained: let every back-off expire so visible covers retry at once. */
     fun resetFailureBackoff() { failures.clear() }
 
-    private suspend fun validManaged(file: File, expectedHash: String): Boolean {
+    private suspend fun validManaged(file: File, expectedHash: String?): Boolean {
         val stamp = Stamp(file.length(), file.lastModified())
         if (file.isFile && verified[file.path] == stamp) return true
         if (!valid(file, expectedHash)) { verified.remove(file.path); return false }
@@ -213,7 +213,7 @@ class CoverDiskCache(
         return true
     }
 
-    private suspend fun valid(file: File, expectedHash: String): Boolean {
+    private suspend fun valid(file: File, expectedHash: String?): Boolean {
         if (!file.isFile || file.length() !in 1..MAX_BYTES) return false
         return try {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -230,7 +230,9 @@ class CoverDiskCache(
                 }
             }
             val hash = digest.digest().joinToString("") { "%02x".format(it) }
-            hash == expectedHash && imageValidator(file)
+            // HexFlow assets carry no published hash; the pinned revision plus image
+            // validation is their integrity check.
+            (expectedHash == null || hash == expectedHash) && imageValidator(file)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
