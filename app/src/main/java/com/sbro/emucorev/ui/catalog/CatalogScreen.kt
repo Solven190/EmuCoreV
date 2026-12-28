@@ -105,7 +105,7 @@ import com.sbro.emucorev.data.VitaCatalogEntry
 import com.sbro.emucorev.ui.common.PremiumLoadingAnimation
 import com.sbro.emucorev.ui.common.ScreenTopBar
 import com.sbro.emucorev.ui.common.GameCoverArt
-import com.sbro.emucorev.ui.common.GameCoverAspectRatio
+import com.sbro.emucorev.ui.common.rememberGameCoverAspectRatio
 import androidx.compose.ui.graphics.RectangleShape
 import com.sbro.emucorev.ui.common.rememberDebouncedClick
 import com.sbro.emucorev.ui.theme.CardContentPadding
@@ -577,7 +577,7 @@ private fun CatalogGameCard(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(GameCoverAspectRatio)
+                    .aspectRatio(rememberGameCoverAspectRatio())
                     .background(if (is3dCover) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             ) {
                 GameCoverArt(
@@ -727,7 +727,7 @@ private fun CatalogProfileDialog(
                 contentDescription = game.name,
                 fallbackTitle = game.name,
                 modifier = Modifier.widthIn(max = 52.dp)
-                    .aspectRatio(GameCoverAspectRatio, matchHeightConstraintsFirst = true)
+                    .aspectRatio(rememberGameCoverAspectRatio(), matchHeightConstraintsFirst = true)
             )
         },
         title = {
