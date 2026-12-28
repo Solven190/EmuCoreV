@@ -337,6 +337,22 @@ fun AppNavigation(navController: NavHostController = rememberNavController()) {
         tvFiles?.expect(TvFilePurpose.GAMES, "pkg")
         dlcPicker.safeLaunch(arrayOf("*/*")) { context.showNoDocumentPickerMessage() }
     }
+    val portDataZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        uri ?: return@rememberLauncherForActivityResult
+        installViewModel.importPortData(uri.toString(), folder = false)
+    }
+    val portDataFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        uri ?: return@rememberLauncherForActivityResult
+        installViewModel.importPortData(uri.toString(), folder = true)
+    }
+    val openPortDataZipImport = {
+        portDataZipPicker.safeLaunch(arrayOf("application/zip", "application/octet-stream", "*/*")) {
+            context.showNoDocumentPickerMessage()
+        }
+    }
+    val openPortDataFolderImport = {
+        portDataFolderPicker.safeLaunch(null) { context.showNoDocumentPickerMessage() }
+    }
     val openInstallChoiceDialog = {
         showInstallChoiceDialog = true
     }
@@ -1532,6 +1548,16 @@ fun AppNavigation(navController: NavHostController = rememberNavController()) {
                 showInstallChoiceDialog = false
                 installChoiceZrif = ""
                 openDlcInstall(zrif, null)
+            },
+            onImportPortDataZip = {
+                showInstallChoiceDialog = false
+                installChoiceZrif = ""
+                openPortDataZipImport()
+            },
+            onImportPortDataFolder = {
+                showInstallChoiceDialog = false
+                installChoiceZrif = ""
+                openPortDataFolderImport()
             }
         )
     }
