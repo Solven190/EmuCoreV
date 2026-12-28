@@ -91,6 +91,11 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Image
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.sbro.emucorev.ui.common.safeLaunch
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
@@ -277,6 +282,24 @@ fun LibraryScreen(
         enabled = !uiState.isLoading && !shelfMode, artworkVersion = uiState.artworkVersion,
         load = prefetchCover)
 
+    var customCoverGameId by remember { mutableStateOf<String?>(null) }
+    val customCoverScope = rememberCoroutineScope()
+    val customCoverSetMessage = stringResource(R.string.library_custom_cover_set)
+    val customCoverFailedMessage = stringResource(R.string.library_custom_cover_failed)
+    val customCoverRemovedMessage = stringResource(R.string.library_custom_cover_removed)
+    val customCoverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val titleId = customCoverGameId
+        customCoverGameId = null
+        if (uri != null && titleId != null) {
+            customCoverScope.launch {
+                val stored = coverArt.setCustomCover(titleId, uri)
+                Toast.makeText(context,
+                    if (stored) customCoverSetMessage else customCoverFailedMessage,
+                    Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     val gameContextMenu: @Composable (com.sbro.emucorev.data.InstalledVitaGame, Boolean, () -> Unit) -> Unit = { game, expanded, dismiss ->
         LibraryGameContextMenu(
         expanded = expanded,
@@ -313,6 +336,22 @@ fun LibraryScreen(
         manageSaveStatesLabel = manageSaveStatesLabel,
         onOpenSaveStates = {
             onOpenSaveStates(game.titleId)
+            dismiss()
+        },
+        hasCustomCover = coverArt.hasCustomCover(game.titleId),
+        onChooseCustomCover = {
+            customCoverGameId = game.titleId
+            dismiss()
+            customCoverPicker.safeLaunch(arrayOf("image/*")) {
+                Toast.makeText(context, customCoverFailedMessage, Toast.LENGTH_SHORT).show()
+            }
+        },
+        onRemoveCustomCover = {
+            customCoverScope.launch {
+                if (coverArt.removeCustomCover(game.titleId)) {
+                    Toast.makeText(context, customCoverRemovedMessage, Toast.LENGTH_SHORT).show()
+                }
+            }
             dismiss()
         },
         deleteGameLabel = deleteGameLabel,
@@ -889,6 +928,9 @@ private fun LibraryGameContextMenu(
     onOpenTranslations: () -> Unit,
     manageSaveStatesLabel: String,
     onOpenSaveStates: () -> Unit,
+    hasCustomCover: Boolean,
+    onChooseCustomCover: () -> Unit,
+    onRemoveCustomCover: () -> Unit,
     deleteGameLabel: String,
     onDeleteGame: () -> Unit
 ) {
@@ -941,6 +983,18 @@ private fun LibraryGameContextMenu(
             onClick = onOpenTranslations
         )
         LibraryGameContextMenuDivider()
+        LibraryGameContextMenuItem(
+            text = stringResource(R.string.library_custom_cover_choose),
+            icon = Icons.Rounded.Image,
+            onClick = onChooseCustomCover
+        )
+        if (hasCustomCover) {
+            LibraryGameContextMenuItem(
+                text = stringResource(R.string.library_custom_cover_remove),
+                icon = Icons.Rounded.Image,
+                onClick = onRemoveCustomCover
+            )
+        }
         LibraryGameContextMenuItem(
             text = deleteGameLabel,
             icon = Icons.Rounded.Delete,

@@ -71,6 +71,11 @@
     <string name="library_empty_title">No games found</string>
     <string name="library_empty_body">Install games on the Games screen, then refresh the library.</string>
     <string name="library_add_shortcut">Add shortcut</string>
+    <string name="library_custom_cover_choose">Choose custom cover</string>
+    <string name="library_custom_cover_remove">Remove custom cover</string>
+    <string name="library_custom_cover_set">Custom cover set.</string>
+    <string name="library_custom_cover_removed">Custom cover removed.</string>
+    <string name="library_custom_cover_failed">Could not set that cover. Pick a valid image.</string>
     <string name="library_shortcut_requested">Shortcut request sent.</string>
     <string name="library_shortcut_unsupported">This launcher does not support pinned shortcuts.</string>
     <string name="library_shortcut_failed">Failed to create shortcut.</string>
