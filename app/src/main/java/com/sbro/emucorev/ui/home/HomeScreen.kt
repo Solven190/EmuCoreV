@@ -77,7 +77,7 @@ import com.sbro.emucorev.R
 import com.sbro.emucorev.data.InstalledVitaGame
 import com.sbro.emucorev.ui.common.LocalImage
 import com.sbro.emucorev.ui.common.GameCoverArt
-import com.sbro.emucorev.ui.common.GameCoverAspectRatio
+import com.sbro.emucorev.ui.common.rememberGameCoverAspectRatio
 import com.sbro.emucorev.ui.common.CustomizationBackground
 import com.sbro.emucorev.ui.common.NavigationMenuButton
 import com.sbro.emucorev.ui.common.PremiumLoadingAnimation
@@ -368,7 +368,7 @@ private fun FeaturedGameCard(
                     modifier = Modifier
                         .then(if (is3dCover) Modifier.gamepadFocusableCard(interactionSource = interactionSource, addFocusTarget = false, contentEdge = true) else Modifier)
                         .fillMaxWidth()
-                        .aspectRatio(GameCoverAspectRatio)
+                        .aspectRatio(rememberGameCoverAspectRatio())
                 )
                 Column(
                     modifier = Modifier.padding(CardContentPadding),

@@ -147,7 +147,7 @@ import com.sbro.emucorev.data.AppPreferences
 import com.sbro.emucorev.data.LibraryLayoutMode
 import com.sbro.emucorev.ui.common.CustomizationBackground
 import com.sbro.emucorev.ui.common.GameCoverArt
-import com.sbro.emucorev.ui.common.GameCoverAspectRatio
+import com.sbro.emucorev.ui.common.rememberGameCoverAspectRatio
 import com.sbro.emucorev.ui.common.NavigationMenuButton
 import com.sbro.emucorev.ui.common.ScreenTopBarSurface
 import com.sbro.emucorev.ui.common.PremiumLoadingAnimation
@@ -631,7 +631,7 @@ fun LibraryScreen(
                                 artworkVersion = uiState.artworkVersion,
                                 title = game.title,
                                 modifier = Modifier.width(52.dp),
-                                artworkAspectRatio = 2f / 3f
+                                artworkAspectRatio = rememberGameCoverAspectRatio()
                             )
                             Column(
                                 modifier = Modifier.weight(1f).heightIn(min = 78.dp),
@@ -702,7 +702,7 @@ fun LibraryScreen(
                                     contentDescription = game.title,
                                     fallbackTitle = game.title,
                                     onPresentationChanged = { is3dCover = it },
-                                    modifier = Modifier.fillMaxWidth().aspectRatio(GameCoverAspectRatio)
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(rememberGameCoverAspectRatio())
                                 )
                             }
                             gameContextMenu(game, menuExpanded) { menuExpanded = false }
@@ -1086,7 +1086,7 @@ private fun LibraryRecentRow(
                             // round the case alone: the name below it is not a part of the picture
                             modifier = Modifier
                                 .then(if (is3dCover) Modifier.gamepadFocusableCard(interactionSource = interaction, addFocusTarget = false, contentEdge = true) else Modifier)
-                                .fillMaxWidth().aspectRatio(GameCoverAspectRatio)
+                                .fillMaxWidth().aspectRatio(rememberGameCoverAspectRatio())
                         )
                         Text(
                             text = game.title,
