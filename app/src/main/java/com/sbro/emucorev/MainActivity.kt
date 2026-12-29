@@ -216,7 +216,8 @@ open class MainActivity : ComponentActivity() {
     }
 
     private fun enterImmersiveMode() {
-        ImmersiveMode.apply(window)
+        // App screens keep the status and navigation bars; the game hides them.
+        ImmersiveMode.show(window)
     }
 
     private fun resolveWindowBackground(themeMode: ThemeMode): Int {
