@@ -103,6 +103,60 @@ class CoverArtRepository private constructor(context: Context) {
         VitaCoverStyle.valueOf(preferences.getString(STYLE_KEY, VitaCoverStyle.THREE_D.name).orEmpty())
     }.getOrDefault(VitaCoverStyle.THREE_D)
 
+    private fun customCoverFile(titleId: String): File {
+        val safe = titleId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+            .ifBlank { "game" }
+        return File(File(app.filesDir, "custom-covers"), "$safe.img")
+    }
+
+    fun hasCustomCover(titleId: String): Boolean = customCoverFile(titleId).isFile
+
+    /** Stores a user-picked cover for one game; it wins over every downloaded cover. */
+    suspend fun setCustomCover(titleId: String, uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        val target = customCoverFile(titleId)
+        val temp = File(target.parentFile, target.name + ".tmp")
+        runCatching {
+            target.parentFile?.mkdirs()
+            val input = app.contentResolver.openInputStream(uri) ?: return@withContext false
+            input.use { source ->
+                temp.outputStream().use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    var bytes = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = source.read(buffer)
+                        if (count < 0) break
+                        bytes += count
+                        require(bytes <= CoverDiskCache.MAX_BYTES)
+                        output.write(buffer, 0, count)
+                    }
+                    output.fd.sync()
+                }
+            }
+            require(validImageFile(temp))
+            if (target.exists()) target.delete()
+            require(temp.renameTo(target))
+            true
+        }.getOrElse {
+            temp.delete()
+            false
+        }.also { stored ->
+            if (stored) {
+                resolvedPaths.evictAll()
+                mutableCacheVersion.update { it + 1 }
+            }
+        }
+    }
+
+    suspend fun removeCustomCover(titleId: String): Boolean = withContext(Dispatchers.IO) {
+        val removed = customCoverFile(titleId).delete()
+        if (removed) {
+            resolvedPaths.evictAll()
+            mutableCacheVersion.update { it + 1 }
+        }
+        removed
+    }
+
     suspend fun resolveCover(
         titleId: String? = null,
         igdbId: Long? = null,
@@ -111,9 +165,17 @@ class CoverArtRepository private constructor(context: Context) {
         styleOverride: VitaCoverStyle? = null,
         cachedOnly: Boolean = false
     ): ResolvedVitaCover = withContext(Dispatchers.IO) {
+        // A custom cover the user picked for this game wins over downloaded art.
+        if (titleId != null) {
+            val custom = customCoverFile(titleId)
+            if (validImageFile(custom)) return@withContext ResolvedVitaCover(custom.absolutePath)
+        }
         val request = Request(titleId, igdbId, candidatePath, fallbackIconPath,
             styleOverride ?: style.value, cacheVersion.value)
-        val serialOnly = titleId != null && igdbId == null && candidatePath.isNullOrBlank()
+        // The identity cache stores indexed assets; flat covers resolve through HexFlow first,
+        // so only 3D lookups use it.
+        val serialOnly = titleId != null && igdbId == null && candidatePath.isNullOrBlank() &&
+            request.style == VitaCoverStyle.THREE_D
         val known = if (serialOnly) identities.find(titleId, request.style) else null
         val resolver = VitaCoverResolver(index, cache, gameArtwork, ::usableLocalArtwork)
         val result = if (serialOnly && identities.isKnownMissing(titleId, request.style)) {
@@ -152,7 +214,15 @@ class CoverArtRepository private constructor(context: Context) {
         if (candidatePath != null && !VitaCoverIndex.isManagedRemoteUrl(candidatePath) &&
             !cache.isManagedPath(VitaCoverResolver.localFile(candidatePath)?.path ?: candidatePath) &&
             usableLocalArtwork(candidatePath)) return@withContext null
-        index.find(titleId, igdbId, candidatePath, styleOverride ?: style.value)?.url
+        val effectiveStyle = styleOverride ?: style.value
+        val indexed = index.find(titleId, igdbId, candidatePath, effectiveStyle)
+        if (effectiveStyle == VitaCoverStyle.FLAT) {
+            val serials = titleId?.let { listOf(it) }
+                ?: indexed?.igdbId?.let { index.serialsForIgdbId(it) }
+                ?: emptyList()
+            serials.firstNotNullOfOrNull { VitaCoverIndex.hexFlowFlat(it, indexed?.igdbId) }?.url
+                ?: indexed?.url
+        } else indexed?.url
     }
 
     suspend fun clearManagedCache(): CoverCacheClearResult = try {
