@@ -264,6 +264,9 @@ object EmulatorStorage {
 
     fun ux0AppRoot(context: Context): File = ensureDirectory(context, File(vitaRoot(context), "ux0/app"))
 
+    /** Homebrew port data lives in `ux0/data/<folder>`; see PortDataImporter. */
+    fun ux0DataRoot(context: Context): File = ensureDirectory(context, File(vitaRoot(context), "ux0/data"))
+
     /** Summary of a cache clear, in bytes freed and files removed. */
     data class CacheClearResult(
         val bytesFreed: Long,
