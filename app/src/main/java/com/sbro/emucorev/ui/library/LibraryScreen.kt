@@ -93,6 +93,11 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Image
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.sbro.emucorev.ui.common.safeLaunch
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
@@ -148,7 +153,7 @@ import com.sbro.emucorev.data.AppPreferences
 import com.sbro.emucorev.data.LibraryLayoutMode
 import com.sbro.emucorev.ui.common.CustomizationBackground
 import com.sbro.emucorev.ui.common.GameCoverArt
-import com.sbro.emucorev.ui.common.GameCoverAspectRatio
+import com.sbro.emucorev.ui.common.rememberGameCoverAspectRatio
 import com.sbro.emucorev.ui.common.NavigationMenuButton
 import com.sbro.emucorev.ui.common.ScreenTopBarSurface
 import com.sbro.emucorev.ui.common.PremiumLoadingAnimation
@@ -278,6 +283,24 @@ fun LibraryScreen(
         enabled = !uiState.isLoading && !shelfMode, artworkVersion = uiState.artworkVersion,
         load = prefetchCover)
 
+    var customCoverGameId by remember { mutableStateOf<String?>(null) }
+    val customCoverScope = rememberCoroutineScope()
+    val customCoverSetMessage = stringResource(R.string.library_custom_cover_set)
+    val customCoverFailedMessage = stringResource(R.string.library_custom_cover_failed)
+    val customCoverRemovedMessage = stringResource(R.string.library_custom_cover_removed)
+    val customCoverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val titleId = customCoverGameId
+        customCoverGameId = null
+        if (uri != null && titleId != null) {
+            customCoverScope.launch {
+                val stored = coverArt.setCustomCover(titleId, uri)
+                Toast.makeText(context,
+                    if (stored) customCoverSetMessage else customCoverFailedMessage,
+                    Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     val gameContextMenu: @Composable (com.sbro.emucorev.data.InstalledVitaGame, Boolean, () -> Unit) -> Unit = { game, expanded, dismiss ->
         LibraryGameContextMenu(
         expanded = expanded,
@@ -314,6 +337,22 @@ fun LibraryScreen(
         manageSaveStatesLabel = manageSaveStatesLabel,
         onOpenSaveStates = {
             onOpenSaveStates(game.titleId)
+            dismiss()
+        },
+        hasCustomCover = coverArt.hasCustomCover(game.titleId),
+        onChooseCustomCover = {
+            customCoverGameId = game.titleId
+            dismiss()
+            customCoverPicker.safeLaunch(arrayOf("image/*")) {
+                Toast.makeText(context, customCoverFailedMessage, Toast.LENGTH_SHORT).show()
+            }
+        },
+        onRemoveCustomCover = {
+            customCoverScope.launch {
+                if (coverArt.removeCustomCover(game.titleId)) {
+                    Toast.makeText(context, customCoverRemovedMessage, Toast.LENGTH_SHORT).show()
+                }
+            }
             dismiss()
         },
         deleteGameLabel = deleteGameLabel,
@@ -633,7 +672,7 @@ fun LibraryScreen(
                                 artworkVersion = uiState.artworkVersion,
                                 title = game.title,
                                 modifier = Modifier.width(52.dp),
-                                artworkAspectRatio = 2f / 3f
+                                artworkAspectRatio = rememberGameCoverAspectRatio()
                             )
                             Column(
                                 modifier = Modifier.weight(1f).heightIn(min = 78.dp),
@@ -704,7 +743,7 @@ fun LibraryScreen(
                                     contentDescription = game.title,
                                     fallbackTitle = game.title,
                                     onPresentationChanged = { is3dCover = it },
-                                    modifier = Modifier.fillMaxWidth().aspectRatio(GameCoverAspectRatio)
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(rememberGameCoverAspectRatio())
                                 )
                             }
                             gameContextMenu(game, menuExpanded) { menuExpanded = false }
@@ -891,6 +930,9 @@ private fun LibraryGameContextMenu(
     onOpenTranslations: () -> Unit,
     manageSaveStatesLabel: String,
     onOpenSaveStates: () -> Unit,
+    hasCustomCover: Boolean,
+    onChooseCustomCover: () -> Unit,
+    onRemoveCustomCover: () -> Unit,
     deleteGameLabel: String,
     onDeleteGame: () -> Unit
 ) {
@@ -943,6 +985,18 @@ private fun LibraryGameContextMenu(
             onClick = onOpenTranslations
         )
         LibraryGameContextMenuDivider()
+        LibraryGameContextMenuItem(
+            text = stringResource(R.string.library_custom_cover_choose),
+            icon = Icons.Rounded.Image,
+            onClick = onChooseCustomCover
+        )
+        if (hasCustomCover) {
+            LibraryGameContextMenuItem(
+                text = stringResource(R.string.library_custom_cover_remove),
+                icon = Icons.Rounded.Image,
+                onClick = onRemoveCustomCover
+            )
+        }
         LibraryGameContextMenuItem(
             text = deleteGameLabel,
             icon = Icons.Rounded.Delete,
@@ -1098,7 +1152,7 @@ private fun LibraryRecentRow(
                             // round the case alone: the name below it is not a part of the picture
                             modifier = Modifier
                                 .then(if (is3dCover) Modifier.gamepadFocusableCard(interactionSource = interaction, addFocusTarget = false, contentEdge = true) else Modifier)
-                                .fillMaxWidth().aspectRatio(GameCoverAspectRatio)
+                                .fillMaxWidth().aspectRatio(rememberGameCoverAspectRatio())
                         )
                         Text(
                             text = game.title,
