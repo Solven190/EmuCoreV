@@ -168,6 +168,7 @@ internal class ShellInstallerApp(
         InstallOperation.License -> R.string.install_dialog_title_license
         InstallOperation.Pkg -> R.string.install_dialog_title_pkg
         InstallOperation.Dlc -> R.string.install_dialog_title_dlc
+        InstallOperation.PortData -> R.string.install_dialog_title_port_data
         InstallOperation.Content -> R.string.install_dialog_title_content
         InstallOperation.Firmware -> R.string.install_dialog_title_firmware
         null -> R.string.install_dialog_title_generic
