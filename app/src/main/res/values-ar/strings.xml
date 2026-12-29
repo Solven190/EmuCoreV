@@ -67,6 +67,11 @@
     <string name="library_empty_title">لم يتم العثور على ألعاب</string>
     <string name="library_empty_body">ثبّت الألعاب من شاشة «الألعاب» ثم حدّث المكتبة.</string>
     <string name="library_add_shortcut">إضافة اختصار</string>
+    <string name="library_custom_cover_choose">اختيار غلاف مخصص</string>
+    <string name="library_custom_cover_remove">إزالة الغلاف المخصص</string>
+    <string name="library_custom_cover_set">تم تعيين الغلاف المخصص.</string>
+    <string name="library_custom_cover_removed">تمت إزالة الغلاف المخصص.</string>
+    <string name="library_custom_cover_failed">تعذر تعيين هذا الغلاف. اختر صورة صالحة.</string>
     <string name="library_shortcut_requested">أُرسل طلب إنشاء الاختصار.</string>
     <string name="library_shortcut_unsupported">لا يدعم مشغّل الشاشة الرئيسية هذا الاختصارات المثبّتة.</string>
     <string name="library_shortcut_failed">تعذر إنشاء الاختصار.</string>
@@ -585,6 +590,11 @@
     <string name="install_dialog_firmware_default_version">البنية المحددة</string>
     <string name="install_dialog_pkg_done">ثُبّت PKG.</string>
     <string name="install_dialog_title_dlc">جارٍ تثبيت DLC</string>
+    <string name="install_dialog_title_port_data">جارٍ استيراد بيانات البورت</string>
+    <string name="install_dialog_port_data_preparing">جارٍ تجهيز استيراد بيانات البورت…</string>
+    <string name="install_dialog_port_data_copying">%1$s (تم نسخ %2$d ميجابايت)</string>
+    <string name="install_dialog_port_data_done">تم استيراد بيانات البورت إلى ux0:data/%1$s (%2$d ملف).</string>
+    <string name="install_dialog_port_data_failed">فشل استيراد بيانات البورت.</string>
     <string name="install_dialog_dlc_done">ثُبّت DLC.</string>
     <string name="install_dialog_dlc_failed">تعذر تثبيت DLC.</string>
     <string name="install_dialog_dlc_not_dlc">هذا الملف ليس حزمة DLC. ثبّت الألعاب والتحديثات بطريقة PKG.</string>
@@ -593,6 +603,11 @@
     <string name="install_choice_dlc_body">يثبّت محتوى إضافيًا للعبة. تُوضع حزمة DLC تلقائيًا في مجلد addcont الخاص بها.</string>
     <string name="install_choice_dlc_button">تثبيت DLC (PKG)</string>
     <string name="install_choice_dlc_note">قد يحتاج DLC المشفّر إلى ترخيصه: أضفه أعلاه أو الصق zRIF في قسم PKG.</string>
+    <string name="install_choice_port_data_title">بيانات البورت</string>
+    <string name="install_choice_port_data_body">استيراد مجلد البيانات الذي يحتاجه بورت هومبرو، من ملف ZIP أو من مجلد. يوضع تلقائيًا في ux0:data.</string>
+    <string name="install_choice_port_data_zip_button">استيراد ZIP</string>
+    <string name="install_choice_port_data_folder_button">استيراد مجلد</string>
+    <string name="install_choice_port_data_note">ثبّت ملف VPK الخاص بالبورت أولًا. استيراد بيانات موجودة يستبدلها.</string>
     <string name="detail_install_dlc">تثبيت DLC</string>
     <string name="setup_title">تثبيت الألعاب</string>
     <string name="setup_subtitle">تثبيت البرامج الثابتة، الألعاب، وحزم PKG.</string>
