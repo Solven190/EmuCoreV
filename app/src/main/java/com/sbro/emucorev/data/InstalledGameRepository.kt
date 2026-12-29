@@ -93,6 +93,7 @@ class InstalledGameRepository {
             val vitaRoot = appFolder.parentFile?.parentFile?.parentFile ?: return@forEach
             // Read before the application (and its param.sfo) is gone.
             val saveDataId = readInstalledGameMetadata(appFolder).saveDataId
+            val portData = portDataFolders(vitaRoot, appFolder, safeTitleId)
             deleteInstalledGameFiles(
                 vitaRoot = vitaRoot,
                 titleSegment = appFolder.name,
@@ -103,6 +104,7 @@ class InstalledGameRepository {
                 .filter(::isSafePathSegment)
                 .filterNot { it.uppercase() in savesOfOthers }
                 .forEach { segment -> deleteSaveData(vitaRoot, segment, deleted, failed) }
+            portData.forEach { deleteRecursively(it, deleted, failed) }
         }
 
         EmulatorStorage.knownStorageRoots(context).forEach { storageRoot ->
@@ -175,6 +177,38 @@ class InstalledGameRepository {
         }
     }
 
+    /**
+     * Port data under ux0:data belonging to this title: the folder named by title id, plus any
+     * data folder the application's own files reference by name (ports hard-code their data
+     * path, e.g. ux0:data/SKATEVITA for a title installed as SKTV00001). Read before deletion.
+     */
+    private fun portDataFolders(vitaRoot: File, appFolder: File, titleId: String): List<File> {
+        val candidates = File(vitaRoot, "ux0/data").listFiles().orEmpty().filter(File::isDirectory)
+        if (candidates.isEmpty()) return emptyList()
+        val referenced = referencedDataFolders(appFolder, candidates.map { it.name }.toSet())
+        return candidates.filter { it.name.equals(titleId, ignoreCase = true) || it.name in referenced }
+    }
+
+    /** Names from [names] appearing in the application's files, bounded so a huge title stays cheap. */
+    private fun referencedDataFolders(appFolder: File, names: Set<String>): Set<String> {
+        val remaining = names.toMutableSet()
+        val found = mutableSetOf<String>()
+        var budget = PORT_SCAN_BUDGET_BYTES
+        val files = appFolder.walkTopDown()
+            .filter { it.isFile && it.length() in 1..PORT_SCAN_FILE_BYTES }
+            .sortedByDescending { it.length() }
+        for (file in files) {
+            if (remaining.isEmpty() || budget <= 0) break
+            budget -= file.length()
+            val text = runCatching { file.readBytes().toString(Charsets.ISO_8859_1) }.getOrNull() ?: continue
+            remaining.filter { text.contains(it, ignoreCase = true) }.forEach {
+                found += it
+                remaining -= it
+            }
+        }
+        return found
+    }
+
     /** ux0:user/<every user>/savedata/<savedata directory>. */
     private fun deleteSaveData(
         vitaRoot: File,
@@ -226,5 +260,10 @@ class InstalledGameRepository {
             value != "." &&
             value != ".." &&
             value.none { it == '/' || it == '\\' || it == File.separatorChar }
+    }
+
+    private companion object {
+        const val PORT_SCAN_FILE_BYTES = 64L * 1024 * 1024
+        const val PORT_SCAN_BUDGET_BYTES = 256L * 1024 * 1024
     }
 }
