@@ -118,14 +118,38 @@ class VitaCoverResolverTest {
         val resolver = VitaCoverResolver(index, cache) { File(it).isFile }
         assertNull(resolver.resolve("PCSA99999", 42, managed.path, null, VitaCoverStyle.THREE_D).path)
     } }
-    @Test fun legacyIgdbUrlResolvesOnlyToOwnRepository() = runBlocking { fixture { root ->
+    @Test fun legacyIgdbUrlResolvesFlatCoverFromHexFlowByReviewedSerial() = runBlocking { fixture { root ->
         val cache = CoverDiskCache(File(root, "cache"), { asset, temp, _ ->
-            assertTrue(asset.url.startsWith("https://raw.githubusercontent.com/sashkinbro/EmuCoreV-Covers/"))
+            assertEquals(VitaCoverSource.HEXFLOW, asset.source)
+            assertTrue(asset.url.endsWith("/Covers/PSVita/PCSA00001.png"))
             temp.writeBytes(bytes); CoverFetchResult.DOWNLOADED
         }, { true })
         val resolver = VitaCoverResolver(index, cache) { false }
         val result = resolver.resolve(null, null, "https://images.igdb.com/igdb/image/upload/t_cover_big/coABC.jpg", null, VitaCoverStyle.FLAT)
         assertNotNull(result.path); assertFalse(result.is3d); assertEquals(42L, result.igdbId)
+    } }
+    @Test fun flatCoverFallsBackToIndexedCoverWhenHexFlowMisses() = runBlocking { fixture { root ->
+        val fetched = mutableListOf<String>()
+        val cache = CoverDiskCache(File(root, "cache"), { asset, temp, _ ->
+            fetched += asset.url
+            if (asset.source == VitaCoverSource.HEXFLOW) CoverFetchResult.NOT_FOUND
+            else { temp.writeBytes(bytes); CoverFetchResult.DOWNLOADED }
+        }, { true })
+        val resolver = VitaCoverResolver(index, cache) { false }
+        val result = resolver.resolve("PCSA00001", null, null, null, VitaCoverStyle.FLAT)
+        assertNotNull(result.path); assertFalse(result.is3d)
+        assertEquals(2, fetched.size)
+        assertTrue(fetched[0].contains("Andiweli/HexFlow-Covers"))
+        assertTrue(fetched[1].contains("sashkinbro/EmuCoreV-Covers"))
+    } }
+    @Test fun threeDCoverNeverUsesHexFlow() = runBlocking { fixture { root ->
+        val cache = CoverDiskCache(File(root, "cache"), { asset, temp, _ ->
+            assertEquals(VitaCoverSource.EMUCOREV, asset.source)
+            temp.writeBytes(bytes); CoverFetchResult.DOWNLOADED
+        }, { true })
+        val resolver = VitaCoverResolver(index, cache) { false }
+        val result = resolver.resolve("PCSA00001", null, null, null, VitaCoverStyle.THREE_D)
+        assertTrue(result.is3d); assertNotNull(result.path)
     } }
     @Test fun unrelatedRemoteUrlsAreNeverFetchedOrUsedAsLocalCustom() = runBlocking { fixture { root ->
         val cache = CoverDiskCache(File(root, "cache"), { _, _, _ -> error("no arbitrary network") }, { true })

@@ -54,7 +54,9 @@ fun InstallGameChoiceDialog(
     onRepairArchive: () -> Unit,
     onInstallLicense: () -> Unit,
     onInstallPkg: (String) -> Unit,
-    onInstallDlc: (String) -> Unit
+    onInstallDlc: (String) -> Unit,
+    onImportPortDataZip: () -> Unit,
+    onImportPortDataFolder: () -> Unit
 ) {
     com.sbro.emucorev.ui.common.SettingsStyledDialog(
         title = stringResource(R.string.install_choice_title),
@@ -158,6 +160,40 @@ fun InstallGameChoiceDialog(
             }
             Text(
                 text = stringResource(R.string.install_choice_dlc_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        InstallChoiceCard(
+            icon = Icons.Rounded.Extension,
+            title = stringResource(R.string.install_choice_port_data_title),
+            body = stringResource(R.string.install_choice_port_data_body)
+        ) {
+            OutlinedButton(
+                shape = neonButtonShape(),
+                onClick = onImportPortDataZip,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.FileOpen, contentDescription = null)
+                Text(
+                    text = stringResource(R.string.install_choice_port_data_zip_button),
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+            OutlinedButton(
+                shape = neonButtonShape(),
+                onClick = onImportPortDataFolder,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.FileOpen, contentDescription = null)
+                Text(
+                    text = stringResource(R.string.install_choice_port_data_folder_button),
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+            Text(
+                text = stringResource(R.string.install_choice_port_data_note),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

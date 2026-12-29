@@ -71,6 +71,7 @@ fun SetupInstallDialog(
         InstallOperation.License -> Icons.Rounded.VpnKey
         InstallOperation.Pkg -> Icons.Rounded.VpnKey
         InstallOperation.Dlc -> Icons.Rounded.Extension
+        InstallOperation.PortData -> Icons.Rounded.Extension
         null -> Icons.Rounded.Inventory2
     }
     val statusIcon = when (uiState.status) {
@@ -85,6 +86,7 @@ fun SetupInstallDialog(
         InstallOperation.License -> stringResource(R.string.install_dialog_title_license)
         InstallOperation.Pkg -> stringResource(R.string.install_dialog_title_pkg)
         InstallOperation.Dlc -> stringResource(R.string.install_dialog_title_dlc)
+        InstallOperation.PortData -> stringResource(R.string.install_dialog_title_port_data)
         null -> stringResource(R.string.install_dialog_title_generic)
     }
     val itemProgress = if (uiState.status == InstallStatus.Running && uiState.current != null && uiState.total != null) {
@@ -97,7 +99,7 @@ fun SetupInstallDialog(
     } else {
         null
     }
-    val percent = uiState.progress.roundToInt().coerceIn(0, 100)
+    val percent = if (uiState.progress < 0f) -1 else uiState.progress.roundToInt().coerceIn(0, 100)
     val animatedProgress by animateFloatAsState(
         targetValue = (uiState.progress / 100f).coerceIn(0f, 1f),
         animationSpec = tween(260),
@@ -234,21 +236,32 @@ private fun InstallProgressContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp)
-                        .clip(CircleShape),
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f)
-                )
-                Text(
-                    text = stringResource(R.string.install_dialog_percent, percent),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (percent < 0) {
+                    // Unknown total (streamed ZIP): indeterminate bar, detail names the file.
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(CircleShape),
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f)
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(CircleShape),
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f)
+                    )
+                    Text(
+                        text = stringResource(R.string.install_dialog_percent, percent),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 

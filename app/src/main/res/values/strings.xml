@@ -71,6 +71,11 @@
     <string name="library_empty_title">No games found</string>
     <string name="library_empty_body">Install games on the Games screen, then refresh the library.</string>
     <string name="library_add_shortcut">Add shortcut</string>
+    <string name="library_custom_cover_choose">Choose custom cover</string>
+    <string name="library_custom_cover_remove">Remove custom cover</string>
+    <string name="library_custom_cover_set">Custom cover set.</string>
+    <string name="library_custom_cover_removed">Custom cover removed.</string>
+    <string name="library_custom_cover_failed">Could not set that cover. Pick a valid image.</string>
     <string name="library_shortcut_requested">Shortcut request sent.</string>
     <string name="library_shortcut_unsupported">This launcher does not support pinned shortcuts.</string>
     <string name="library_shortcut_failed">Failed to create shortcut.</string>
@@ -734,6 +739,11 @@
     <string name="install_dialog_firmware_default_version">selected build</string>
     <string name="install_dialog_pkg_done">PKG installed successfully.</string>
     <string name="install_dialog_title_dlc">Installing DLC</string>
+    <string name="install_dialog_title_port_data">Importing port data</string>
+    <string name="install_dialog_port_data_preparing">Preparing port data import…</string>
+    <string name="install_dialog_port_data_copying">%1$s (%2$d MB copied)</string>
+    <string name="install_dialog_port_data_done">Port data imported to ux0:data/%1$s (%2$d files).</string>
+    <string name="install_dialog_port_data_failed">Port data import failed.</string>
     <string name="install_dialog_dlc_done">DLC installed successfully.</string>
     <string name="install_dialog_dlc_failed">DLC installation failed.</string>
     <string name="install_dialog_dlc_not_dlc">This file is not a DLC package. Use PKG install for games and updates.</string>
@@ -781,6 +791,11 @@
     <string name="install_choice_dlc_body">Install add-on content for a game. The DLC package is placed in the game\'s addcont folder automatically.</string>
     <string name="install_choice_dlc_button">Install DLC (PKG)</string>
     <string name="install_choice_dlc_note">Encrypted DLC may need its license: add it above or paste a zRIF in the PKG section.</string>
+    <string name="install_choice_port_data_title">Port data</string>
+    <string name="install_choice_port_data_body">Import the data folder a homebrew port needs, from a ZIP archive or a folder. It is placed in ux0:data automatically.</string>
+    <string name="install_choice_port_data_zip_button">Import ZIP</string>
+    <string name="install_choice_port_data_folder_button">Import folder</string>
+    <string name="install_choice_port_data_note">Install the port VPK first. Importing data that already exists replaces it.</string>
     <string name="common_back">Back</string>
     <string name="common_not_available">Not available</string>
     <string name="common_unknown">Unknown</string>

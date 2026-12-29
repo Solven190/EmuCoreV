@@ -9,23 +9,44 @@ import org.json.JSONObject
 
 enum class VitaCoverStyle { FLAT, THREE_D }
 
+/** Flat covers come from HexFlow; the indexed repository remains the fallback and the 3D source. */
+enum class VitaCoverSource { EMUCOREV, HEXFLOW }
+
 data class VitaCoverAsset(
     /** Null for an application without an entry there, whose cover was drawn for us: it goes by its title id. */
     val igdbId: Long?,
     val style: VitaCoverStyle,
     val revision: String,
     val relativePath: String,
-    val sha256: String
+    val sha256: String?,
+    val source: VitaCoverSource = VitaCoverSource.EMUCOREV
 ) {
     init {
         require((igdbId == null || igdbId > 0) && revision.matches(Regex("[a-f0-9]{40}")))
-        require(sha256.matches(Regex("[a-f0-9]{64}")))
-        require(if (igdbId != null) name == igdbId.toString() else VitaCoverIndex.normalizeTitleId(name) == name)
-        require(relativePath == pathOf(name, style))
+        when (source) {
+            VitaCoverSource.EMUCOREV -> {
+                require(sha256?.matches(Regex("[a-f0-9]{64}")) == true)
+                require(if (igdbId != null) name == igdbId.toString() else VitaCoverIndex.normalizeTitleId(name) == name)
+                require(relativePath == pathOf(name, style))
+            }
+            VitaCoverSource.HEXFLOW -> {
+                require(style == VitaCoverStyle.FLAT && sha256 == null)
+                require(relativePath.matches(Regex("Covers/PSVita/[A-Z]{4}[0-9]{5}\\.png")))
+            }
+        }
     }
-    val name: String get() = relativePath.substringAfterLast('/').removeSuffix(".webp")
-    val url: String get() = "https://raw.githubusercontent.com/sashkinbro/EmuCoreV-Covers/$revision/$relativePath"
-    val cacheKey: String get() = "$revision/${style.name}/$name-$sha256.webp"
+    val name: String get() = relativePath.substringAfterLast('/')
+        .removeSuffix(".webp").removeSuffix(".png")
+    val url: String get() = when (source) {
+        VitaCoverSource.EMUCOREV ->
+            "https://raw.githubusercontent.com/sashkinbro/EmuCoreV-Covers/$revision/$relativePath"
+        VitaCoverSource.HEXFLOW ->
+            "https://raw.githubusercontent.com/Andiweli/HexFlow-Covers/$revision/$relativePath"
+    }
+    val cacheKey: String get() = when (source) {
+        VitaCoverSource.EMUCOREV -> "$revision/${style.name}/$name-$sha256.webp"
+        VitaCoverSource.HEXFLOW -> "$revision/HEXFLOW/$name.png"
+    }
 
     companion object {
         fun pathOf(name: String, style: VitaCoverStyle) =
@@ -87,6 +108,16 @@ class VitaCoverIndex private constructor(
 
     companion object {
         private const val REPO_PATH = "/sashkinbro/EmuCoreV-Covers/"
+        private const val HEXFLOW_REPO_PATH = "/Andiweli/HexFlow-Covers/"
+        // Pinned HexFlow-Covers revision; flat covers are named by exact title ID.
+        private const val HEXFLOW_REVISION = "5ceaab4cb05040c1afada229511e11d5c657b88a"
+
+        /** HexFlow flat cover for an exact title ID; null for malformed IDs. */
+        fun hexFlowFlat(titleId: String?, igdbId: Long? = null): VitaCoverAsset? {
+            val serial = titleId?.let(::normalizeTitleId) ?: return null
+            return VitaCoverAsset(igdbId?.takeIf { it > 0 }, VitaCoverStyle.FLAT, HEXFLOW_REVISION,
+                "Covers/PSVita/$serial.png", null, VitaCoverSource.HEXFLOW)
+        }
 
         fun normalizeTitleId(value: String): String? = value.uppercase(Locale.ROOT)
             .replace(Regex("[-_.\\s]"), "").takeIf { it.matches(Regex("[A-Z]{4}[0-9]{5}")) }
@@ -95,7 +126,8 @@ class VitaCoverIndex private constructor(
         fun isManagedRemoteUrl(value: String): Boolean {
             val uri = uri(value) ?: return false
             return uri.host.equals("images.igdb.com", true) ||
-                (uri.host.equals("raw.githubusercontent.com", true) && uri.path.startsWith(REPO_PATH))
+                (uri.host.equals("raw.githubusercontent.com", true) &&
+                    (uri.path.startsWith(REPO_PATH) || uri.path.startsWith(HEXFLOW_REPO_PATH)))
         }
 
         private fun uri(value: String): URI? = runCatching {
