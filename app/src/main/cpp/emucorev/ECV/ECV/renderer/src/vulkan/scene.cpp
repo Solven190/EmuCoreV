@@ -161,11 +161,16 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
         // a long buffer ends at the latest where a picture of the GPU begins: its bytes are not the program's data
         const bool long_buffer = data_size_upload >= PieceCopies::long_buffer;
         uint32_t reach = data_size_upload;
+        PieceCopies::PictureReach in_picture;
         if (long_buffer) {
-            if (const Address limit = context.state.surface_cache.color_surface_limit(data.address()); limit > data.address())
+            const VKSurfaceCache &surfaces = context.state.surface_cache;
+            if (const Address limit = surfaces.color_surface_limit(data.address()); limit > data.address()) {
                 reach = std::min(reach, limit - data.address());
+            } else if (const uint64_t end = surfaces.color_surface_end(data.address()); end <= std::numeric_limits<Address>::max()) {
+                in_picture = PieceCopies::picture_reach(data.address(), reach, end, surfaces.color_surface_limit(static_cast<Address>(end)));
+            }
         }
-        const bool aliases_surface = context.state.surface_cache.sync_surface_for_gpu_read(data.address(), reach);
+        const bool aliases_surface = context.state.surface_cache.sync_surface_for_gpu_read(data.address(), in_picture.picture != 0 ? in_picture.picture : reach);
         // Such a length says how far the program could reach, not what it reads or writes. Constants the GPU made go a slower way: only
         // the bytes the draw takes out of a long buffer count, and only the begin of one that is written to
         const shader::DrawConstants::Part &taken = program->constants.parts[block_num];
@@ -192,6 +197,8 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
         if (!aliases_surface && context.state.mapping_method == MappingMethod::DoubleBuffer
             && (long_buffer || program->stores_buffers || context.state.buffer_trapping.pieces.holds(data.address(), reach))) {
             context.state.buffer_trapping.bring_pieces(data.address(), reach, program->stores_buffers, mem);
+        } else if (aliases_surface && in_picture.behind != 0 && context.state.mapping_method == MappingMethod::DoubleBuffer) {
+            context.state.buffer_trapping.bring_pieces(data.address() + in_picture.picture, in_picture.behind, program->stores_buffers, mem);
         } else if (!aliases_surface && context.state.mapping_method == MappingMethod::DoubleBuffer) {
             TrappedBuffer *oracle_ub = context.state.buffer_trapping.access_buffer(data.address(), reach, mem, false, true);
 #if ECV_ORACLE
@@ -492,6 +499,8 @@ struct VertexStreamLayout {
     // some attribute of the stream is read by the vertex shader / is fetched by the vertex input
     std::array<bool, SCE_GXM_MAX_VERTEX_STREAMS> pulled{};
     std::array<bool, SCE_GXM_MAX_VERTEX_STREAMS> fetched{};
+    // the vertex input can fetch the stream only from a multiple of this
+    std::array<uint32_t, SCE_GXM_MAX_VERTEX_STREAMS> alignment{};
     std::array<RealignedVertexLayout, SCE_GXM_MAX_VERTEX_STREAMS> realigned;
 };
 
@@ -519,6 +528,8 @@ static const VertexStreamLayout &vertex_stream_layout(VertexProgram &vkvert, con
         layout->fetch_attributes[attribute.streamIndex].push_back({ attribute.offset, component_size * attribute.componentCount, component_size });
     }
     layout->max_stream_idx = max_stream_idx + 1;
+    for (int i = 0; i < layout->max_stream_idx; i++)
+        layout->alignment[i] = vertex_stream_alignment(layout->fetch_attributes[i]);
     if (!memory_mapping) {
         for (int i = 0; i < layout->max_stream_idx; i++)
             layout->realigned[i] = make_realigned_vertex_layout(i < static_cast<int>(vertex_program.streams.size()) ? vertex_program.streams[i].stride : 0, layout->fetch_attributes[i]);
@@ -603,6 +614,14 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
     // is needed, i.e. always for the double buffer (its mirror copy) and, with the zero-copy methods, when a stream is copied instead of
     // read in place because it does not start in mapped memory (uploaded below)
     const bool double_buffer = context.state.mapping_method == MappingMethod::DoubleBuffer;
+    // begins where this GPU cannot fetch it: an aligned copy is fetched. Not of vertices that a program may have computed: only the
+    // mapping has those (the double buffer knows which ones they are)
+    const auto begins_odd = [&](const int i) {
+        return memory_mapping && !context.state.fetches_unaligned_vertices && state.vertex_streams[i].data && fetched[i]
+            && (double_buffer || !context.state.has_shader_store)
+            && vertex_stream_needs_aligned_copy(state.vertex_streams[i].data.address(), state.vertex_streams[i].size, layout.alignment[i]);
+    };
+    std::array<bool, SCE_GXM_MAX_VERTEX_STREAMS> aligned_copy{};
     bool extent_needed = false;
     if (memory_mapping && !double_buffer) {
         bool copy_all = false;
@@ -612,7 +631,7 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
         for (int i = 0; i < max_stream_idx; i++) {
             if (!state.vertex_streams[i].data)
                 continue;
-            extent_needed |= copy_all || !context.state.mapping_span_at(state.vertex_streams[i].data.address());
+            extent_needed |= copy_all || begins_odd(i) || !context.state.mapping_span_at(state.vertex_streams[i].data.address());
         }
     }
     if (double_buffer || extent_needed) {
@@ -632,6 +651,10 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
             state.vertex_streams[attribute.streamIndex].size = std::max<size_t>(state.vertex_streams[attribute.streamIndex].size, data_length);
         }
     }
+    if (!double_buffer) {
+        for (int i = 0; i < max_stream_idx; i++)
+            aligned_copy[i] = begins_odd(i);
+    }
     if (double_buffer) {
         for (int i = 0; i < max_stream_idx; i++) {
             if (state.vertex_streams[i].data) {
@@ -640,6 +663,9 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
                     trapping.bring_pieces(state.vertex_streams[i].data.address(), static_cast<uint32_t>(state.vertex_streams[i].size), false, mem);
                     continue;
                 }
+                aligned_copy[i] = begins_odd(i);
+                if (aligned_copy[i])
+                    continue;
                 // on the PS Vita, shader stores are used most of the time to write to a vertex buffer
                 TrappedBuffer *oracle_tb = context.state.buffer_trapping.access_buffer(state.vertex_streams[i].data.address(), static_cast<uint32_t>(state.vertex_streams[i].size), mem, context.state.has_shader_store);
 #if ECV_ORACLE
@@ -674,7 +700,7 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
             continue;
         const uint64_t start = state.vertex_streams[i].data.address();
         const std::optional<GuestSpan> span = context.state.mapping_span_at(start);
-        from_mapping[i] = span && start + state.vertex_streams[i].size <= span->end;
+        from_mapping[i] = !aligned_copy[i] && span && start + state.vertex_streams[i].size <= span->end;
         if (from_mapping[i])
             mapping_room[i] = span->end - start;
         if (!from_mapping[i] && (state.vertex_streams[i].size == 0 || start + state.vertex_streams[i].size > std::numeric_limits<Address>::max()
@@ -684,7 +710,7 @@ static bool bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
                 state.vertex_streams[i].size);
             return false;
         }
-        if (!from_mapping[i])
+        if (!from_mapping[i] && !aligned_copy[i])
             LOG_WARN_ONCE("Vertex stream at {} ({} bytes) is not inside one mapping: uploaded", log_hex(static_cast<uint32_t>(start)), state.vertex_streams[i].size);
     }
     std::array<bool, SCE_GXM_MAX_VERTEX_STREAMS> restride_streams{};
@@ -1036,8 +1062,10 @@ static shader::FetchLift decide_fetch_lift_impl(VKContext &context, MemState &me
     const GxmRecordState &record = context.record;
     if (!state.features.direct_fragcolor || !state.features.enable_memory_mapping || !fragment_program_gxp.is_frag_color_used())
         return (why = "path", shader::FetchLift::None);
-    if (context.shell_fetch_snapshot || context.ms_scene.active || context.ms_scene.raw_ms || context.current_color_raw_image)
+    if ((context.shell_fetch_snapshot && !context.ms_scene.active) || context.ms_scene.raw_ms || context.current_color_raw_image)
         return (why = "pass", shader::FetchLift::None);
+    // Where the hardware orders the attachment reads of a pass, a blend with two sources wins nothing. A multisampled scene has no such pass.
+    const bool ordered_reads = state.pipeline_cache.uses_coherent_framebuffer_fetch() && !context.ms_scene.active;
     // a masked scene keeps its mask test (the lifted variant discards the same fragments: the test does not read the colour)
     if (gxm_fragment_program.is_maskupdate)
         return (why = "mask update", shader::FetchLift::None);
@@ -1055,7 +1083,7 @@ static shader::FetchLift decide_fetch_lift_impl(VKContext &context, MemState &me
         const shader::FloatFetch use = state.pipeline_cache.float_fetch(gxm_fragment_program, fragment_program_gxp);
         if (use == shader::FloatFetch::Adds)
             return shader::FetchLift::Add;
-        if (use == shader::FloatFetch::Mixes && state.dual_source_blend && !state.pipeline_cache.uses_coherent_framebuffer_fetch())
+        if (use == shader::FloatFetch::Mixes && state.dual_source_blend && !ordered_reads)
             return shader::FetchLift::Mix;
     }
     if (std::any_of(context.gpu_constants.begin(), context.gpu_constants.end(), [](const VKContext::GpuConstants &part) { return !part.vertex_shader; }))
@@ -1173,7 +1201,7 @@ static shader::FetchLift decide_fetch_lift_impl(VKContext &context, MemState &me
     }
     if (result.status == shader::FetchLiftStatus::Blend) {
         // Where the attachment read is ordered by the hardware and needs no barrier, there is nothing to win
-        if (!state.dual_source_blend || state.pipeline_cache.uses_coherent_framebuffer_fetch()) {
+        if (!state.dual_source_blend || ordered_reads) {
             if (++slot->idle_answers >= shader::FetchLiftModule::idle_limit)
                 slot.reset();
             return (why = "blend: device", shader::FetchLift::None);

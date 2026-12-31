@@ -24,7 +24,9 @@
 #include <renderer/repeated_copy.h>
 #include <renderer/transfer_model.h>
 #include <renderer/gxm_types.h>
+#include <renderer/vulkan/parked_images.h>
 #include <renderer/vulkan/surface_policy.h>
+#include <renderer/vulkan/swizzled_part.h>
 #include <renderer/vulkan/unread_pictures.h>
 #include <renderer/vulkan/word_split.h>
 #include <util/containers.h>
@@ -36,6 +38,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <unordered_map>
 
 struct SwsContext;
@@ -106,6 +109,8 @@ struct CastedTexture {
     SceGxmColorBaseFormat format;
     // levels of the texture: the first is the surface's picture, the others are halved from it as the game did in its memory
     uint32_t mip_levels = 1;
+    // squares of a swizzled surface, with the levels the game has drawn itself (retrieve_swizzled_part): source_offset counts points
+    bool swizzled_part = false;
 };
 
 // written by the memory-trap callback (fault thread), read by the render thread
@@ -206,6 +211,11 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
 
     // staging buffers used to load guest memory content into the surface image
     SurfaceUploadStaging upload_staging;
+
+    // Levels: the game makes the levels of a texture in the memory of this swizzled surface. It is declared far larger than what it holds, other
+    // data lies behind that. total_bytes ends where its levels end.
+    SwizzledUse swizzled_use = SwizzledUse::Unknown;
+    bool holds_levels() const { return swizzled_use == SwizzledUse::Levels; }
 
     // a surface sync has written every byte of the surface to the mapped buffer (render thread only)
     bool mirror_complete = false;
@@ -472,6 +482,8 @@ private:
     static constexpr size_t max_parked_surfaces = 4;
     static constexpr uint64_t parked_surface_lifetime_frames = 8;
     std::vector<ParkedSurface> parked_surfaces;
+    ParkedImages<vkutil::Image> parked_depths;
+    void retire_parked_depth(vkutil::Image &image);
 #if ECV_ORACLE
 public:
     // bytes of new surfaces that came out of the mapped buffer (GPU) and out of guest memory (CPU)
@@ -511,6 +523,20 @@ private:
     bool raw_copy_chosen = true; // choose_raw_copy()
     void drop_raw_image(ColorSurfaceCacheInfo &info);
     void copy_into_raw_image(ColorSurfaceCacheInfo &info, vk::CommandBuffer cmd);
+
+    // Copies points between pictures whose points have the same size, whatever their formats: every bit stays. `to` is in the layout for that.
+    // Where the driver needs a buffer for it, `kept` is that buffer, made here and kept by the caller; without it one is made for this copy.
+    void copy_bits(vk::CommandBuffer cmd, const vkutil::Image &from, vk::ImageLayout from_layout, const vkutil::Image &to, std::span<const vk::ImageCopy> copies, vkutil::Buffer *kept = nullptr);
+
+    // The picture of a swizzled surface that a larger or smaller one at the same place takes over (swizzled_part.h)
+    struct TakenOver {
+        vk::Image image = nullptr;
+        PictureSize size;
+    };
+    void take_over_swizzled(ColorSurfaceCacheInfo &info, const TakenOver &old, vk::CommandBuffer cmd);
+    std::vector<vk::ImageCopy> swizzled_copies(const SwizzledPart &part, bool from_whole, uint32_t level) const;
+    // a texture that is a part of a swizzled surface, with the levels the game has drawn there
+    std::optional<TextureLookupResult> retrieve_swizzled_part(const SceGxmTexture &texture, SceGxmColorBaseFormat base_format);
 
     // `park`: keep the image for the next surface of its size and format (see ParkedSurface)
     void destroy_surface(ColorSurfaceCacheInfo &info, bool park = false);
@@ -777,6 +803,8 @@ public:
     // when it already lies in a color surface. Uniform slack mirrors must not
     // copy bytes through a surface owned by the surface cache.
     Address color_surface_limit(Address address) const;
+    // Where the color surface ends that begins last before address and holds it; 0: none does
+    uint64_t color_surface_end(Address address) const;
 
     // If non-null, the return value must be sent as a PostSurfaceSyncRequest
     ColorSurfaceCacheInfo *perform_surface_sync();
