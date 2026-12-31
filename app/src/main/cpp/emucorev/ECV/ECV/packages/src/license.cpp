@@ -131,7 +131,7 @@ bool copy_license(EmuEnvState &emuenv, const fs::path &license_path) {
         const auto license_dst_path{ dst_path / fmt::format("{}.rif", content_id) };
         if (license_path != license_dst_path) {
             fs::copy_file(license_path, license_dst_path, fs::copy_options::overwrite_existing);
-            if (fs::exists(license_dst_path)) {
+            if (fs_utils::is_there(license_dst_path)) {
                 emuenv.license_content_id = std::move(content_id);
                 emuenv.license_title_id = std::move(title_id);
                 LOG_INFO("Success copy license file to: {}", license_dst_path);
@@ -158,15 +158,13 @@ void get_license(EmuEnvState &emuenv, const std::string &title_id, const std::st
     // Open license file
     const auto license_path{ emuenv.vita_fs_path / "ux0/license" / title_id / fmt::format("{}.rif", content_id) };
     if (!open_license(license_path, license_buf)) {
-        if (fs::exists(license_path))
-            fs::remove(license_path);
+        if (boost::system::error_code error; fs_utils::is_there(license_path))
+            fs::remove(license_path, error);
 
         LOG_WARN("License file is corrupted or missing at: {}, using default value.", license_path);
-        const auto RETAIL_APP_PATH{ emuenv.vita_fs_path / "ux0/app" / title_id / "sce_sys/retail/livearea" };
-        if (fs::exists(RETAIL_APP_PATH))
-            license_buf.sku_flag = 1;
-        else
-            license_buf.sku_flag = 0;
+        // Only a trial license makes a trial. A copy without one (a cartridge has none) is the whole game, also when it
+        // brings the page of its trial and of its full version (sce_sys/retail): PlayStation All-Stars let nobody in.
+        license_buf = {};
     } else
         license_buf.sku_flag = byte_swap(license_buf.sku_flag); // Convert to little endian
 }

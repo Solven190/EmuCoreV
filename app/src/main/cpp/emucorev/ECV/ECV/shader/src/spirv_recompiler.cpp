@@ -2109,7 +2109,7 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
         spv::Id out = b.createVariable(precision, spv::StorageClassOutput, b.makeVectorType(b.makeFloatType(32), 4), "out_color");
         translate_state.interfaces.push_back(out);
         b.addDecoration(out, spv::DecorationLocation, 0);
-        if (!translate_state.hints->fetch_as_one && !translate_state.hints->fetch_as_zero && !translate_state.hints->fetch_as_blend) { // those are blended
+        if (!translate_state.hints->fetch_as_zero) { // that one is added to a float surface
             // the same colour twice here: simplify_spirv() finds the one before the last rounding, if there is one
             const spv::Id rounds = b.makeBoolConstant(false, true);
             b.addDecoration(rounds, spv::DecorationSpecId, static_cast<int>(ROUNDING_TARGET_SPECIALIZATION_ID));
@@ -2817,8 +2817,9 @@ GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &sha
             simplify_spirv(shader.spirv, options);
         }
     }
-    // asked for only after FetchLiftModule::can_blend said that it works for this program
-    if (hints.fetch_as_blend && !shader.spirv.empty() && !make_fetch_blend(shader.spirv, hints.fetch_watched))
+    // asked for only after FetchLiftModule::can_blend (PipelineCache::float_fetch) said that it works for this program
+    if (hints.fetch_as_blend && !shader.spirv.empty()
+        && !(hints.fetch_slope ? make_fetch_slope(shader.spirv, 0) : make_fetch_blend(shader.spirv, hints.fetch_watched)))
         LOG_ERROR("Shader {} has no blending variant", shader_hash);
     shader.usse_stats = translation_state.usse_stats;
     if (shader.usse_stats.total() != 0)

@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <codec/channel_map.h>
 #include <codec/stream_history.h>
 #include <cstdint>
 #include <mutex>
@@ -211,6 +212,7 @@ struct Atrac9DecoderSavedState {
         int32_t scale_factors_prev[31]{};
         bool rng_initialized = false;
         uint16_t rng_state[4]{};
+        int32_t bex_values[4]{}; // of the band extension: a frame may leave them out and go on with these
     } channels[8];
     struct BlockHistory {
         int32_t band_count = 0;
@@ -246,6 +248,8 @@ struct Atrac9DecoderState : public DecoderState {
 
     void export_state(Atrac9DecoderSavedState *dest) const;
     void load_state(const Atrac9DecoderSavedState *src);
+    // The next frame begins a superframe, whatever came before it
+    void begin_superframe();
     // Discards all decoder history and parameters, as after a decode failure
     void reset_decoder();
 
@@ -289,6 +293,9 @@ public:
     ADPCMHistory adpcm_history[2] = {};
 
     std::uint32_t source_channels;
+
+    // where the channels of the sound go
+    ChannelMap channel_map;
 
     /**
      * @brief Playback rate of the input audio stream without modifications

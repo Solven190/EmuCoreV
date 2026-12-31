@@ -47,6 +47,7 @@
 #include <renderer/shader_variant.h>
 #include <shader/declared_samplers.h>
 #include <shader/fetch_add.h>
+#include <shader/fetch_blend.h>
 #include <shader/fetch_lift.h>
 #include <shader/hint_use.h>
 #include <shader/vertex_pull.h>
@@ -1675,12 +1676,12 @@ vk::CullModeFlags PipelineCache::draw_cull_mode(SceGxmCullMode guest, dsmodel::P
     return cull_mode;
 }
 
-bool PipelineCache::adds_to_colour(const SceGxmFragmentProgram &gxm_program, const SceGxmProgram &gxp) {
+shader::FloatFetch PipelineCache::float_fetch(const SceGxmFragmentProgram &gxm_program, const SceGxmProgram &gxp) {
     if (!gxp.is_frag_color_used() || gxm_program.is_maskupdate || !state.features.direct_fragcolor)
-        return false;
+        return shader::FloatFetch::Other;
     VKFragmentProgram &program = *reinterpret_cast<VKFragmentProgram *>(gxm_program.renderer_data.get());
-    if (program.adds_to_colour == 0) {
-        program.adds_to_colour = 1;
+    if (program.float_fetch == shader::FloatFetch::Unknown) {
+        program.float_fetch = shader::FloatFetch::Other;
         if (!program.blending.blendEnable && program.blending.colorWriteMask && !(gxp.program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED) && !gxp.has_no_effect()) {
             // the program as it is drawn on a float surface without the copy as whole numbers. The formats of its textures say how they are
             // sampled, not what is done with the old colour: any will do.
@@ -1690,16 +1691,27 @@ bool PipelineCache::adds_to_colour(const SceGxmFragmentProgram &gxm_program, con
             hints.color_format = SCE_GXM_COLOR_FORMAT_F16F16F16F16_ABGR;
             hints.vertex_output_mask = 0xFFFFFFFFu;
             shader::canonicalize_fragment_hints(gxp, state.features, hints, true);
-            const std::vector<uint32_t> spirv = load_spirv_shader(gxp, state.features, hints, false, state.shaders_path, state.shaders_log_path, fmt::format("vk{}", shader::CURRENT_VERSION), false, 0, false);
+            std::vector<uint32_t> spirv = load_spirv_shader(gxp, state.features, hints, false, state.shaders_path, state.shaders_log_path, fmt::format("vk{}", shader::CURRENT_VERSION), false, 0, false);
             if (shader::adds_to_fetched_colour(spirv.data(), spirv.size(), static_cast<uint32_t>(program.blending.colorWriteMask)))
-                program.adds_to_colour = 2;
+                program.float_fetch = shader::FloatFetch::Adds;
+            else if (shader::make_fetch_slope(spirv, static_cast<uint32_t>(program.blending.colorWriteMask)))
+                program.float_fetch = shader::FloatFetch::Mixes;
         }
     }
-    return program.adds_to_colour == 2;
+    return program.float_fetch;
 }
 
-std::shared_ptr<shader::FetchLiftModule> &PipelineCache::fetch_lift_slot(const SceGxmProgram &program, const FragmentProgram &fragment_program, const shader::Hints &hints) {
-    const FragmentVariantKey key(fragment_program.hash, hints, static_cast<uint32_t>(fragment_program.textures_used.to_ulong()));
+// The attachment rounds a colour as a program does that packs it to bytes: not one that is encoded for an sRGB attachment
+bool attachment_rounds(VKState &state, const GxmRecordState &record) {
+    const auto host_colour = state.colour_entry(record.color_base_format);
+    return !record.is_gamma_corrected
+        && (host_colour ? host_colour->format : color::translate_surface_format(record.color_base_format)) == vk::Format::eR8G8B8A8Unorm;
+}
+
+std::shared_ptr<shader::FetchLiftModule> &PipelineCache::fetch_lift_slot(const SceGxmProgram &program, const FragmentProgram &fragment_program, const shader::Hints &hints, const bool rounding_target) {
+    FragmentVariantKey key(fragment_program.hash, hints, static_cast<uint32_t>(fragment_program.textures_used.to_ulong()));
+    // the answers for an attachment that rounds are not those for another one
+    key.flags |= rounding_target ? 1u << 31 : 0u;
     const auto found = fetch_lift_modules.find(key);
     if (found != fetch_lift_modules.end())
         return found->second;
@@ -2047,6 +2059,7 @@ static shader::Hints derive_fragment_hints(const VKState &state, const shader::H
     fragment_hints.fetch_as_blend = hints.fetch_as_blend && !fragment_hints.fetch_as_one && state.features.direct_fragcolor && fragment_shader.is_frag_color_used()
         && !fragment_hints.raw_color_attachment_input && !fragment_hints.ms_color_input;
     fragment_hints.fetch_watched = hints.fetch_watched && fragment_hints.fetch_as_blend;
+    fragment_hints.fetch_slope = hints.fetch_slope && fragment_hints.fetch_as_blend;
     fragment_hints.fetch_as_zero = hints.fetch_as_zero && !fragment_hints.fetch_as_one && !fragment_hints.fetch_as_blend && state.features.direct_fragcolor && fragment_shader.is_frag_color_used()
         && !fragment_hints.raw_color_attachment_input && !fragment_hints.ms_color_input;
     fragment_hints.sampler_casts = record.sampler_casts;
@@ -2087,11 +2100,8 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
     bool with_raw_attachment = false;
     const shader::Hints fragment_hints = derive_fragment_hints(state, hints, record, *gxm_fragment_shader, vertex_program.varying_location_mask, fragment_input_mask, samples, ds.raw_dropped, with_raw_attachment);
 
-    // what the blend unit gets has to be rounded, and so has a colour that is encoded for an sRGB attachment
-    const auto host_colour = state.colour_entry(record.color_base_format);
-    const bool rounding_target = !fragment_program_gxm.is_maskupdate && !record.is_gamma_corrected && !fragment_program.blending.blendEnable
-        && !fragment_hints.fetch_as_one && !fragment_hints.fetch_as_blend && !fragment_hints.fetch_as_zero
-        && (host_colour ? host_colour->format : color::translate_surface_format(record.color_base_format)) == vk::Format::eR8G8B8A8Unorm;
+    // what the blend unit gets has to be rounded
+    const bool rounding_target = !fragment_program_gxm.is_maskupdate && !fragment_program.blending.blendEnable && attachment_rounds(state, record);
     const FragmentVariantState fragment_variant{
         .is_srgb = record.is_gamma_corrected,
         .mask_test = record.mask_test && !fragment_program_gxm.is_maskupdate,
@@ -2467,6 +2477,9 @@ static std::pair<uint64_t, uint64_t> compute_pipeline_key(
     } else if (fetch_lift == shader::FetchLift::Add) {
         key = XXH3_64bits_withSeed(&key, sizeof(key), 0x3D9F60B2E7481AC5ull);
         check ^= 0x68E1D7034BC29F5Aull;
+    } else if (fetch_lift == shader::FetchLift::Mix) {
+        key = XXH3_64bits_withSeed(&key, sizeof(key), 0x86F25D1B49E7A30Cull);
+        check ^= 0x1D94B7E26F038AC5ull;
     }
     // the few programs whose code depends on the texture formats
     if (texture_formats) {
@@ -2590,7 +2603,8 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
     context.shader_hints.fetch_as_one = context.fetch_lift == shader::FetchLift::Scale;
     context.shader_hints.fetch_as_zero = context.fetch_lift == shader::FetchLift::Add;
     context.shader_hints.fetch_watched = context.fetch_lift == shader::FetchLift::Watched;
-    context.shader_hints.fetch_as_blend = context.shader_hints.fetch_watched || context.fetch_lift == shader::FetchLift::Blend;
+    context.shader_hints.fetch_slope = context.fetch_lift == shader::FetchLift::Mix;
+    context.shader_hints.fetch_as_blend = context.shader_hints.fetch_watched || context.shader_hints.fetch_slope || context.fetch_lift == shader::FetchLift::Blend;
 
     // A draw skipped while its pipeline compiles is lost for good unless its target is drawn again: only a colour surface that is
     // redrawn continually (can_use_deferred_compilation, surface_cache.cpp) may skip it. A new or rarely rendered target (a one-shot
@@ -2710,7 +2724,7 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
 }
 
 vk::ShaderModule PipelineCache::load_cached_shader_module(const Sha256Hash &hash) {
-    if (!fs::exists(state.shaders_path) || fs::is_empty(state.shaders_path))
+    if (!fs_utils::is_there(state.shaders_path) || fs_utils::is_empty(state.shaders_path))
         return nullptr;
 
     Sha256Hash shader_hash;
@@ -2911,7 +2925,8 @@ bool parse_prewarm_recipe(const std::vector<uint8_t> &state, PrewarmRecipe &r) {
     r.hints.fetch_as_one = lift == static_cast<uint32_t>(shader::FetchLift::Scale);
     r.hints.fetch_as_zero = lift == static_cast<uint32_t>(shader::FetchLift::Add);
     r.hints.fetch_watched = lift == static_cast<uint32_t>(shader::FetchLift::Watched);
-    r.hints.fetch_as_blend = r.hints.fetch_watched || lift == static_cast<uint32_t>(shader::FetchLift::Blend);
+    r.hints.fetch_slope = lift == static_cast<uint32_t>(shader::FetchLift::Mix);
+    r.hints.fetch_as_blend = r.hints.fetch_watched || r.hints.fetch_slope || lift == static_cast<uint32_t>(shader::FetchLift::Blend);
     return p == state.data() + state.size();
 }
 
@@ -2988,7 +3003,7 @@ bool PipelineCache::make_prewarm_entry(PrewarmEntry &entry, uint64_t key, uint64
         put_u32(out, fragment_program.textures_used[i] ? static_cast<uint32_t>(shader::canonical_texture_format(hints.fragment_textures[i], (fragment_program.format_type_units >> i) & 1, (fragment_program.format_count_units >> i) & 1, (fragment_program.format_range_units >> i) & 1)) : 0);
     put_u32(out, fragment_program_gxm.is_maskupdate ? 1 : 0);
     put_u32(out, vertex_program.varying_location_mask);
-    put_u32(out, static_cast<uint32_t>(hints.fetch_as_one ? shader::FetchLift::Scale : hints.fetch_as_zero ? shader::FetchLift::Add : hints.fetch_watched ? shader::FetchLift::Watched : hints.fetch_as_blend ? shader::FetchLift::Blend : shader::FetchLift::None));
+    put_u32(out, static_cast<uint32_t>(hints.fetch_as_one ? shader::FetchLift::Scale : hints.fetch_as_zero ? shader::FetchLift::Add : hints.fetch_watched ? shader::FetchLift::Watched : hints.fetch_slope ? shader::FetchLift::Mix : hints.fetch_as_blend ? shader::FetchLift::Blend : shader::FetchLift::None));
     assert(out.size() == prewarm_state_size);
     if (render_pass && !pass.no_color && !pass.is_color_transient && samples == vk::SampleCountFlagBits::e1
         && note_pair_target(fragment_program_gxm, record, ds, pass) && !state.use_graphics_pipeline_library) {
@@ -4078,8 +4093,7 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
                 && !context.ms_scene.raw_ms
                 && !context.current_color_raw_image
                 && !fragment_program_gxm->is_maskupdate
-                && shadow_rec.front_side_fragment_program_mode != SCE_GXM_FRAGMENT_PROGRAM_DISABLED
-                && shadow_rec.back_side_fragment_program_mode != SCE_GXM_FRAGMENT_PROGRAM_DISABLED
+                && dsmodel::fragment_stage(shadow_rec.two_sided == SCE_GXM_TWO_SIDED_ENABLED, shadow_rec.front_side_fragment_program_mode, shadow_rec.back_side_fragment_program_mode) == dsmodel::FragmentStage::On
                 && !(gxm_fragment_shader->program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED)
                 && !gxm_fragment_shader->has_no_effect()
                 && !fragment_program.blending.blendEnable
@@ -4153,6 +4167,7 @@ void PipelineCache::precompile_scene_pipelines(VKContext &context, void *first_c
                 job.hints.fetch_as_zero = false;
                 job.hints.fetch_as_blend = false;
                 job.hints.fetch_watched = false;
+                job.hints.fetch_slope = false;
                 candidates.push_back(std::move(job));
             }
             break;

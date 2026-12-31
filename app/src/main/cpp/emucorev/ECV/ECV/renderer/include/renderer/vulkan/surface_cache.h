@@ -26,6 +26,7 @@
 #include <renderer/gxm_types.h>
 #include <renderer/vulkan/surface_policy.h>
 #include <renderer/vulkan/unread_pictures.h>
+#include <renderer/vulkan/word_split.h>
 #include <util/containers.h>
 #include <vkutil/objects.h>
 
@@ -122,6 +123,7 @@ struct GuestTrapState {
 
 // a new frame waits until the GPU has finished the one this many before it
 constexpr int MAX_FRAMES_RENDERING = 3;
+constexpr uint32_t REINTERPRET_SETS_PER_FRAME = 64; // pictures of 32 bits written out of surfaces of 64 (word_split.h)
 
 // One staging buffer per frame in flight: the GPU may still read the one of the frame before.
 struct SurfaceUploadStaging {
@@ -223,6 +225,8 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     bool need_buffer_sync = false;
     // the post step makes the guest's bytes out of the mapped buffer itself (its components are in another order there)
     bool post_sync_from_mirror = false;
+    // the post step puts the pixels in the order of a swizzled or tiled surface (VKSurfaceCache::ordered_on_request)
+    bool post_sync_ordered = false;
 
     // the surface is synced only for GPU raw buffer reads: keep the data in the mapped
     // GPU buffer but skip the write-back to guest RAM (a CPU-side write-back would trip the
@@ -260,6 +264,7 @@ struct PostSurfaceSync {
     uint32_t width = 0;
     uint32_t height = 0;
     bool from_mirror = false; // ColorSurfaceCacheInfo::post_sync_from_mirror
+    SurfaceTiling tiling = SurfaceTiling::Linear; // the order the bytes are to be put in
     // written rectangle
     int32_t rect_x0 = 0;
     int32_t rect_y0 = 0;
@@ -288,6 +293,7 @@ inline PostSurfaceSync make_post_surface_sync(const ColorSurfaceCacheInfo &surfa
     job.rect_width = surface.post_sync_width;
     job.rect_height = surface.post_sync_height;
     job.from_mirror = surface.post_sync_from_mirror;
+    job.tiling = surface.post_sync_ordered ? surface.tiling : SurfaceTiling::Linear;
     if (surface.copy_buffer) {
         job.readback = surface.copy_buffer->mapped_data;
         job.readback_buffer = surface.copy_buffer;
@@ -355,17 +361,6 @@ struct SurfaceRetrieveResult {
     vk::ImageView view;
     vkutil::Image *base_image;
     vkutil::Image *raw_image = nullptr;
-};
-
-// for use with the surface_cast_reinterpret shader
-struct ReinterpretPushConstants {
-    uint32_t out_width;
-    uint32_t out_height;
-    uint32_t scaled_store_w;
-    uint32_t scaled_store_h;
-    uint32_t ratio;
-    uint32_t half_index;
-    uint32_t interleave;
 };
 
 class VKSurfaceCache {
@@ -567,6 +562,8 @@ private:
     vk::DescriptorPool reinterpret_desc_pool = nullptr;
     std::vector<vk::DescriptorSet> reinterpret_desc_sets;
     uint32_t reinterpret_desc_idx = 0;
+    uint64_t reinterpret_frame = ~uint64_t{ 0 };
+    uint32_t reinterpret_in_frame = 0;
     // point sampler used to texelFetch the store inside the reinterpret shader
     vk::Sampler reinterpret_sampler = nullptr;
 
@@ -618,6 +615,13 @@ private:
     std::atomic<bool> any_asked{ false };
     // the scene that has just ended need not be copied
     bool leave_on_gpu(ColorSurfaceCacheInfo &info);
+    // A swizzled or tiled picture is written to memory only where somebody reads it (renderer/pixel_order.h)
+    bool ordered_on_request(const ColorSurfaceCacheInfo &info) const;
+    // New pictures come over them, nobody has read them: they are not fetched any more
+    void forget_ordered(const DrawnPicture &newer);
+    static DrawnPicture drawn_picture(const ColorSurfaceCacheInfo &info) {
+        return { info.data.address(), info.data.address() + static_cast<uint64_t>(info.total_bytes), info.last_render_seq, info.tiling == SurfaceTiling::Linear };
+    }
     void bring_back_left(Address begin, uint64_t end, bool wait);
     void bring_back(ColorSurfaceCacheInfo &info);
     void end_open_segment(VKContext &context);

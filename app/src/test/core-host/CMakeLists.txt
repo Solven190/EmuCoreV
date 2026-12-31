@@ -33,7 +33,7 @@ add_executable(core_host_tests
     versioned_monitor_tests.cpp
     stub_dialog_tests.cpp
     shader_variant_key_tests.cpp
-    fetch_add_tests.cpp "${CORE_ROOT}/shader/src/fetch_add.cpp"
+    fetch_add_tests.cpp "${CORE_ROOT}/shader/src/fetch_add.cpp" fetch_slope_tests.cpp
     fetch_lift_tests.cpp "${CORE_ROOT}/shader/src/fetch_lift.cpp" "${CORE_ROOT}/shader/src/fetch_blend.cpp"
     spirv_simplify_tests.cpp "${CORE_ROOT}/shader/src/spirv_simplify.cpp"
     draw_constants_tests.cpp "${CORE_ROOT}/shader/src/draw_constants.cpp" "${CORE_ROOT}/shader/src/gxp_parser.cpp"
@@ -85,11 +85,11 @@ add_executable(core_host_tests
     license_text_tests.cpp
     thread_attr_tests.cpp
     overlay_invisible_tests.cpp
-    guest_scheduler_tests.cpp
+    guest_scheduler_tests.cpp import_bridge_tests.cpp
     texture_rules_tests.cpp
     adpf_thread_scan_tests.cpp
     flip_pace_tests.cpp
-    free_picture_tests.cpp
+    free_picture_tests.cpp present_rows_tests.cpp
     release_slots_tests.cpp
     translator_inputs_tests.cpp
     netctl_model_tests.cpp
@@ -97,7 +97,7 @@ add_executable(core_host_tests
     ring_reuse_tests.cpp unread_frames_tests.cpp serial_worker_tests.cpp program_sources_tests.cpp location_map_tests.cpp code_table_tests.cpp render_thread_tools_tests.cpp
     default_uniform_reservation_tests.cpp
     uniform_write_tests.cpp
-    sensor_history_tests.cpp
+    sensor_history_tests.cpp compass_tests.cpp
     vertex_pull_tests.cpp
     pkg_staging_tests.cpp
     arena_pins_tests.cpp
@@ -277,7 +277,8 @@ target_link_options(render_sync_host_tests PRIVATE -static -Wl,/force:unresolved
 # Buildout host tests: P7 colour format model, P8 visibility, P12 transfers, P15 rasteriser odds (header-only models).
 # Build and run with run-core-host-tests.ps1 -Target buildout_host_tests.
 add_executable(buildout_host_tests EXCLUDE_FROM_ALL
-    colour_format_tests.cpp visibility_model_tests.cpp raster_model_tests.cpp uniform_block_tests.cpp piece_copies_tests.cpp transfer_model_tests.cpp mip_downscales_tests.cpp buffer_store_model_tests.cpp pipeline_fast_key_tests.cpp mem_protect_tests.cpp guest_layout_tests.cpp guest_forward_tests.cpp gxm_memory_callback_tests.cpp mapped_tail_tests.cpp np_requests_tests.cpp np_store_tests.cpp
+    pixel_order_tests.cpp "${CORE_ROOT}/renderer/src/texture/format.cpp"
+    colour_format_tests.cpp visibility_model_tests.cpp word_split_tests.cpp raster_model_tests.cpp uniform_block_tests.cpp piece_copies_tests.cpp transfer_model_tests.cpp mip_downscales_tests.cpp depth_samples_tests.cpp save_list_tests.cpp buffer_store_model_tests.cpp pipeline_fast_key_tests.cpp mem_protect_tests.cpp guest_layout_tests.cpp guest_forward_tests.cpp gxm_memory_callback_tests.cpp mapped_tail_tests.cpp np_requests_tests.cpp np_store_tests.cpp
     ngs_saved_converter_tests.cpp "${CORE_ROOT}/ngs/src/rate_converter.cpp"
     "${CORE_ROOT}/vkutil/src/vkutil.cpp" "${CORE_ROOT}/mem/src/mem.cpp" "${CORE_ROOT}/mem/src/allocator.cpp")
 target_include_directories(buildout_host_tests PRIVATE ${SS_INCLUDES})
@@ -312,6 +313,19 @@ target_compile_options(ngs_bench_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-include
 set_target_properties(ngs_bench_host PROPERTIES CXX_STANDARD 23)
 target_link_libraries(ngs_bench_host PRIVATE ss_third_party_host boost_fs_host)
 target_link_options(ngs_bench_host PRIVATE -static -Wl,/force:unresolved)
+
+# Chains of buffers on the real scheduler and modules, against the answers of the console.
+# Build and run with run-core-host-tests.ps1 -Target ngs_chain_host_tests.
+add_executable(ngs_chain_host_tests EXCLUDE_FROM_ALL
+    ngs_chain_tests.cpp ngs_bench/swr_stand_in.cpp ngs_bench/mem_stand_in.cpp ngs_bench/decoder_stand_in.cpp
+    ${NGS_SOURCES}
+    "${CORE_ROOT}/codec/src/pcm.cpp" "${CORE_ROOT}/codec/src/atrac9.cpp" ${LIBATRAC9_SOURCES})
+target_include_directories(ngs_chain_host_tests PRIVATE ${SS_INCLUDES} "${ECV_ROOT}/external/ffmpeg/include" "${LIBATRAC9_SRC}")
+target_compile_definitions(ngs_chain_host_tests PRIVATE ${SS_DEFINES})
+target_compile_options(ngs_chain_host_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-include iterator>)
+set_target_properties(ngs_chain_host_tests PROPERTIES CXX_STANDARD 23)
+target_link_libraries(ngs_chain_host_tests PRIVATE gtest_host ss_third_party_host boost_fs_host)
+target_link_options(ngs_chain_host_tests PRIVATE -static -Wl,/force:unresolved)
 
 # NGS player PCM / HE-ADPCM decoder (codec/src/pcm.cpp) against a per-sample reference; libswresample is the benchmark's stand-in.
 # Build and run with run-core-host-tests.ps1 -Target ngs_pcm_host_tests.

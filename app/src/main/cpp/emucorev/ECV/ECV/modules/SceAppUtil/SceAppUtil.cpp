@@ -216,7 +216,7 @@ static int unmount_storage(app::ServiceState &services, bool &mounted, const cha
 
 static bool is_addcont_exist(EmuEnvState &emuenv, const SceChar8 *path) {
     const auto drm_content_id_path{ emuenv.vita_fs_path / "ux0" / emuenv.io.device_paths.addcont0 / reinterpret_cast<const char *>(path) };
-    return (fs::exists(drm_content_id_path) && (!fs::is_empty(drm_content_id_path)));
+    return fs_utils::is_there(drm_content_id_path) && !fs_utils::is_empty(drm_content_id_path);
 }
 
 EXPORT(SceInt32, sceAppUtilDrmClose, const SceAppUtilDrmAddcontId *dirName, const SceAppUtilMountPoint *mountPoint) {
@@ -323,17 +323,13 @@ EXPORT(int, sceAppUtilReceiveAppEvent, SceAppUtilAppEventParam *eventParam) {
     TRACY_FUNC(sceAppUtilReceiveAppEvent, eventParam);
     if (!eventParam)
         return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
-    std::memset(eventParam, 0, sizeof(*eventParam));
-
-    // Measured on the console: the first event is the start of the game itself, then there are none, which is an error. Games ask until they
-    // get one.
     const std::lock_guard<std::mutex> lock(emuenv.app.services.mutex);
-    if (!emuenv.app.services.start_event_waiting)
-        return static_cast<int>(SCE_APPMGR_ERROR_NO_EVENT);
-    emuenv.app.services.start_event_waiting = false;
-    const std::string start = "psgm:play?titleid=" + emuenv.io.title_id;
-    std::memcpy(eventParam->dat, start.data(), std::min(start.size(), sizeof(eventParam->dat) - 1));
-    return 0;
+    if (!emuenv.app.services.apputil_inited)
+        return RET_ERROR(SCE_APPUTIL_ERROR_NOT_INITIALIZED);
+
+    // Measured on the console, a game started from its page: no event at all, which is an error (games ask until they get it).
+    std::memset(eventParam, 0, sizeof(*eventParam));
+    return static_cast<int>(SCE_APPMGR_ERROR_NO_EVENT);
 }
 
 EXPORT(int, sceAppUtilResetCookieWebBrowser) {
@@ -349,9 +345,27 @@ std::string construct_slotparam_path(const unsigned int data) {
     return construct_savedata0_path("SlotParam_" + std::to_string(data), "bin");
 }
 
+static std::string slotparam_path(const VitaIoDevice device, const unsigned int id) {
+    return device::construct_normalized_path(device, "SlotParam_" + std::to_string(id), "bin");
+}
+
+// Slots are looked at in the game's own save (no mount point or "savedata0:") and in the mounted one of another title ("savedata1:").
+static int slot_device(const EmuEnvState &emuenv, const SceAppUtilMountPoint *mount_point, VitaIoDevice &device) {
+    device = VitaIoDevice::savedata0;
+    if (!mount_point)
+        return 0;
+    const auto *text = reinterpret_cast<const char *>(mount_point->data);
+    const std::string_view name(text, strnlen(text, sizeof(mount_point->data)));
+    if (name == "savedata1:")
+        device = VitaIoDevice::savedata1;
+    else if (name != "savedata0:")
+        return SCE_APPUTIL_ERROR_PARAMETER;
+    return device == VitaIoDevice::savedata1 && emuenv.io.device_paths.savedata1.empty() ? SCE_APPUTIL_ERROR_NOT_MOUNTED : 0;
+}
+
 // Everything below was measured on the console with programs twin25 and twin26.
-static bool read_slot(EmuEnvState &emuenv, const char *export_name, const unsigned int id, SceAppUtilSaveDataSlotParam &param) {
-    const SceUID fd = open_file(emuenv.io, construct_slotparam_path(id).c_str(), SCE_O_RDONLY, emuenv.vita_fs_path, export_name);
+static bool read_slot(EmuEnvState &emuenv, const char *export_name, const unsigned int id, SceAppUtilSaveDataSlotParam &param, const VitaIoDevice device = VitaIoDevice::savedata0) {
+    const SceUID fd = open_file(emuenv.io, slotparam_path(device, id).c_str(), SCE_O_RDONLY, emuenv.vita_fs_path, export_name);
     if (fd < 0)
         return false;
     param = {};
@@ -405,7 +419,7 @@ EXPORT(int, sceAppUtilSaveDataDataRemove, SceAppUtilSaveDataFileSlot *slot, SceA
 
     for (unsigned int i = 0; i < fileNum; i++) {
         const auto file = fs::path(construct_savedata0_path(files[i].dataPath.get(emuenv.mem)));
-        if (fs::is_regular_file(file)) {
+        if (fs_utils::is_file(file)) {
             remove_file(emuenv.io, file.string().c_str(), emuenv.vita_fs_path, export_name);
         } else
             remove_dir(emuenv.io, file.string().c_str(), emuenv.vita_fs_path, export_name, true);
@@ -515,9 +529,18 @@ EXPORT(int, sceAppUtilSaveDataGetQuota, SceSize *quotaSizeKiB, SceSize *usedSize
     return 0;
 }
 
-EXPORT(int, sceAppUtilSaveDataMount) {
-    TRACY_FUNC(sceAppUtilSaveDataMount);
-    return UNIMPLEMENTED();
+// Checks as in apputil.suprx, answers as measured on the console (twin56): a title without a save is a wrong parameter.
+// Whether the passcode is that of the other title cannot be known here.
+EXPORT(int, sceAppUtilSaveDataMount, const char *titleId, const char *passcode) {
+    TRACY_FUNC(sceAppUtilSaveDataMount, titleId, passcode);
+    if (!app_util::is_title_id(titleId) || !app_util::is_passcode(passcode))
+        return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
+    if (!emuenv.io.device_paths.savedata1.empty())
+        return RET_ERROR(SCE_APPUTIL_ERROR_BUSY);
+    if (!mount_savedata(emuenv.io, emuenv.vita_fs_path, titleId))
+        return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
+    LOG_INFO("The save of {} is mounted as savedata1:", titleId);
+    return 0;
 }
 
 EXPORT(int, sceAppUtilSaveDataSlotCreate, unsigned int slotId, SceAppUtilSaveDataSlotParam *param, SceAppUtilMountPoint *mountPoint) {
@@ -547,8 +570,11 @@ EXPORT(int, sceAppUtilSaveDataSlotGetParam, unsigned int slotId, SceAppUtilSaveD
     TRACY_FUNC(sceAppUtilSaveDataSlotGetParam, slotId, param, mountPoint);
     if (slotId >= SCE_APPUTIL_SAVEDATA_SLOT_MAX || !param)
         return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
+    VitaIoDevice device;
+    if (const int refused = slot_device(emuenv, mountPoint, device); refused < 0)
+        return RET_ERROR(refused);
     SceAppUtilSaveDataSlotParam stored{};
-    const bool found = read_slot(emuenv, export_name, slotId, stored);
+    const bool found = read_slot(emuenv, export_name, slotId, stored, device);
     *param = stored; // an empty description when there is no such slot
     return found ? 0 : RET_ERROR(SCE_APPUTIL_ERROR_SAVEDATA_SLOT_NOT_FOUND);
 }
@@ -566,6 +592,10 @@ EXPORT(SceInt32, sceAppUtilSaveDataSlotSearch, SceAppUtilWorkBuffer *workBuf, co
         || workBuf->bufSize < cond->range * sizeof(SceAppUtilSaveDataSlot))
         return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
 
+    VitaIoDevice device;
+    if (const int refused = slot_device(emuenv, mountPoint, device); refused < 0)
+        return RET_ERROR(refused);
+
     result->slotList = Ptr<SceAppUtilSaveDataSlot>(workBuf->buf.address());
 
     // Collect the matching slots in id order, then order them by the requested key.
@@ -573,7 +603,7 @@ EXPORT(SceInt32, sceAppUtilSaveDataSlotSearch, SceAppUtilWorkBuffer *workBuf, co
     const SceUInt32 first = cond->from;
     const SceUInt32 last = static_cast<SceUInt32>(std::min<uint64_t>(static_cast<uint64_t>(cond->from) + cond->range, SCE_APPUTIL_SAVEDATA_SLOT_MAX));
     for (SceUInt32 i = first; i < last; i++) {
-        const auto fd = open_file(emuenv.io, construct_slotparam_path(i).c_str(), SCE_O_RDONLY, emuenv.vita_fs_path, export_name);
+        const auto fd = open_file(emuenv.io, slotparam_path(device, i).c_str(), SCE_O_RDONLY, emuenv.vita_fs_path, export_name);
         switch (cond->type) {
         case SCE_APPUTIL_SAVEDATA_SLOT_SEARCH_TYPE_EXIST_SLOT:
             if (fd >= 0) {
@@ -641,7 +671,7 @@ EXPORT(SceInt32, sceAppUtilSaveDataSlotSetParam, SceAppUtilSaveDataSlotId slotId
 
 EXPORT(int, sceAppUtilSaveDataUmount) {
     TRACY_FUNC(sceAppUtilSaveDataUmount);
-    return UNIMPLEMENTED();
+    return unmount_savedata(emuenv.io) ? 0 : RET_ERROR(SCE_APPUTIL_ERROR_NOT_MOUNTED);
 }
 
 // What was never written reads as zeros.

@@ -653,7 +653,6 @@ struct VKContext : public renderer::Context {
         bool stencil_test = false;
         GxmStencilStateOp front_stencil{};
         GxmStencilStateOp back_stencil{};
-        bool stencil_values_new = false; // a reference or mask was recorded after them (sync_stencil_func)
         uint64_t vids_program_addr = 0;
         uint64_t vids_program_key = 0;
     };
@@ -818,7 +817,6 @@ struct VKRenderTarget : public renderer::RenderTarget {
 struct VKFragmentProgram : public renderer::FragmentProgram {
     vk::PipelineColorBlendAttachmentState blending;
     uint64_t blending_hash;
-    // PipelineCache::adds_to_colour: 0 = not looked at yet, 1 = no, 2 = yes
-    uint8_t adds_to_colour = 0;
+    shader::FloatFetch float_fetch = shader::FloatFetch::Unknown; // PipelineCache::float_fetch
 };
 } // namespace renderer::vulkan

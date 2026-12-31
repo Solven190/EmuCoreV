@@ -19,6 +19,33 @@ TEST(RegionClip, EveryModeButNoneLeavesTheTilesOfTheArea) {
     }
 }
 
+// AeternoBlade asks for the area up to ~0: the last tile was one too many, nothing was left and the game stood black.
+// The answers of the console, lab program rclip3: a target of 512x256
+TEST(RegionClip, BordersFarOutsideAsTheConsoleTakesThem) {
+    const auto kept = [](const uint32_t x0, const uint32_t y0, const uint32_t x1, const uint32_t y1, const uint32_t samples = 1) {
+        const Rect r = region_clip(SCE_GXM_REGION_CLIP_OUTSIDE, clip_first(x0, samples), clip_first(y0, samples), clip_last(x1, samples), clip_last_line(y1, samples), 512 * samples, 256 * samples);
+        const int32_t right = std::min<int32_t>(r.x + r.w, 512 * samples), low = std::min<int32_t>(r.y + r.h, 256 * samples); // what lies on the target
+        return right <= r.x || low <= r.y ? Rect{} : Rect{ r.x, r.y, static_cast<uint32_t>(right - r.x), static_cast<uint32_t>(low - r.y) };
+    };
+    const Rect all{ 0, 0, 512, 256 };
+    EXPECT_EQ(kept(0, 0, ~0u, ~0u), all);
+    EXPECT_EQ(kept(64, 64, ~0u, ~0u), (Rect{ 64, 64, 448, 192 }));
+    for (const uint32_t whole : { 0x7FFFFFFFu, 4095u, 4096u, 8191u, 16383u, 4096u + 64u })
+        EXPECT_EQ(kept(0, 0, whole, whole), all) << whole;
+    for (const uint32_t again : { 0x80000000u, 8192u, 16384u, 65536u }) // tile 256 is tile 0 again, but not downwards
+        EXPECT_EQ(kept(0, 0, again, again), (Rect{ 0, 0, 32, 256 })) << again;
+    EXPECT_EQ(kept(0, 0, 16384 + 64, 16384 + 64), (Rect{ 0, 0, 96, 256 }));
+    EXPECT_EQ(kept(16384 + 64, 0, 511, 255), (Rect{ 64, 0, 448, 256 }));
+    EXPECT_EQ(kept(0, 0, 0x7FFFFFFF, 100), (Rect{ 0, 0, 512, 128 }));
+    EXPECT_EQ(kept(~31u, ~31u, ~0u, ~0u), Rect{});
+    EXPECT_EQ(kept(4096, 0, ~0u, ~0u), Rect{});
+    EXPECT_EQ(kept(0, 0, 32, 32), (Rect{ 0, 0, 64, 64 })); // the border itself is inside
+    EXPECT_EQ(kept(0, 0, 64, 32), (Rect{ 0, 0, 96, 64 }));
+    // antialiased target kept with all its samples: two pixels of the surface for one of the target
+    EXPECT_EQ(kept(70, 70, 185, 120, 2), (Rect{ 128, 128, 256, 128 }));
+    EXPECT_EQ(kept(0, 0, ~0u, ~0u, 2), (Rect{ 0, 0, 1024, 512 }));
+}
+
 // Ridge Racer: the whole screen under INSIDE was taken for "nothing is left", the game stood black from its title on
 TEST(RegionClip, TheWholeScreenUnderInsideIsTheWholeScreen) {
     const Rect kept = region_clip(SCE_GXM_REGION_CLIP_INSIDE, 0, 0, 959, 543, 960, 544);
