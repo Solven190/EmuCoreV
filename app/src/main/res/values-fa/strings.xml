@@ -2282,6 +2282,9 @@
     <string name="controls_touch_stick_response_help">«دقیق» نزدیک مرکز کنترل بیشتری می‌دهد و برای نشانه‌گیری خوب است. «سریع» زودتر به انتهای حرکت می‌رسد و برای دویدن و رانندگی خوب است.</string>
     <string name="controls_touch_stick_snap8">قفل استیک روی 8 جهت</string>
     <string name="controls_touch_stick_snap8_desc">استیک‌های لمسی میزان خم شدن را حفظ می‌کنند اما مثل D-pad فقط مستقیم یا مورب جهت می‌گیرند.</string>
+    <string name="controls_touch_through">لمس از میان دکمه‌های صفحه</string>
+    <string name="controls_touch_through_on">روشن</string>
+    <string name="controls_touch_through_desc">فشردن یک دکمهٔ روی صفحه، صفحهٔ بازی زیر آن را هم لمس می‌کند؛ پس عناصر لمسی بازی بدون جابه‌جایی دکمه‌ها در دسترس‌اند. استیک‌های روی صفحه شامل نمی‌شوند. برای بازی‌ای که به‌اشتباه واکنش نشان می‌دهد خاموش کنید.</string>
     <string name="controls_overlay_auto_dim">کم‌رنگ کردن دکمه‌های بی‌استفاده</string>
     <string name="controls_overlay_auto_dim_off">خاموش</string>
     <string name="controls_seconds_value">%1$d ث</string>
@@ -2804,4 +2807,10 @@
     <string name="settings_animation_game_menu_help">مدت پیدا و پنهان شدن منوی روی بازی، دستگیرهٔ آن و پنل کارهای سریع. بازی پس از رفتن منو ادامه می‌یابد، پس زمان کوتاه‌تر زودتر شما را برمی‌گرداند.</string>
     <string name="settings_animation_decorations">پس‌زمینه‌ها و تزئینات</string>
     <string name="settings_animation_decorations_help">آهنگ پس‌زمینه‌های زنده، جلوه‌های پوسته و تصویرهایی که خودشان حرکت می‌کنند. با 2x دو برابر آهسته‌تر می‌شوند؛ در حالت خاموش بی‌حرکت می‌مانند، تصویرهای زمینهٔ متحرک هم همین‌طور، و کمی از باتری صرفه‌جویی می‌شود.</string>
+    <string name="settings_frame_generation">تولید فریم</string>
+    <string name="settings_frame_generation_off">خاموش</string>
+    <string name="settings_frame_generation_performance">کارایی</string>
+    <string name="settings_frame_generation_quality">کیفیت</string>
+    <string name="settings_frame_generation_global">مانند تنظیمات عمومی</string>
+    <string name="settings_help_frame_generation">بین فریم‌های بازی فریم‌های بیشتری اضافه می‌کند تا حرکت روان‌تر دیده شود: ۳۰ فریم بر ثانیه مانند ۶۰. بازی ۶۰ فریمی به صفحهٔ ۱۲۰ هرتز نیاز دارد.\n\n«کارایی»: بار کمتری روی تراشهٔ گرافیکی دارد و برای دستگاه‌های ضعیف‌تر است. در صحنه‌های سریع لکه‌ها بیشتر دیده می‌شوند.\n«کیفیت»: حرکت را دقیق‌تر دنبال می‌کند و تصویر تمیزتر است، اما بار بیشتر است.\n\nکمی تأخیر (حدود یک فریم) اضافه می‌کند و به V-Sync نیاز دارد. اگر تراشهٔ گرافیکی نرسد، خودش موقتاً متوقف می‌شود تا بازی کند نشود.\n\nشمارندهٔ FPS ⁦30 → 60⁩: آنچه بازی می‌دهد و آنچه روی صفحه دیده می‌شود.</string>
 </resources>

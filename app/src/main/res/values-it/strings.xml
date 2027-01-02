@@ -2286,6 +2286,9 @@
     <string name="controls_touch_stick_response_help">«Precisa» dà più controllo vicino al centro, per mirare. «Rapida» raggiunge prima l\'inclinazione massima, per correre e guidare.</string>
     <string name="controls_touch_stick_snap8">Stick in 8 direzioni</string>
     <string name="controls_touch_stick_snap8_desc">Gli stick su schermo mantengono l\'inclinazione, ma puntano solo in linea retta o in diagonale, come un D-pad.</string>
+    <string name="controls_touch_through">Tocchi attraverso i pulsanti</string>
+    <string name="controls_touch_through_on">Sì</string>
+    <string name="controls_touch_through_desc">Premendo un pulsante su schermo si tocca anche lo schermo del gioco sottostante: gli elementi touch si usano senza spostare i pulsanti. Gli stick su schermo sono esclusi. Disattivalo per un gioco che reagisce per errore a questi tocchi.</string>
     <string name="controls_overlay_auto_dim">Attenua i controlli quando non li usi</string>
     <string name="controls_overlay_auto_dim_off">No</string>
     <string name="controls_seconds_value">%1$d s</string>
@@ -2808,4 +2811,10 @@
     <string name="settings_animation_game_menu_help">Quanto impiegano ad apparire e a sparire il menu sopra il gioco, la sua maniglia e il pannello delle azioni rapide. Il gioco riprende quando il menu è sparito: con un tempo più breve torni prima.</string>
     <string name="settings_animation_decorations">Sfondi e decorazioni</string>
     <string name="settings_animation_decorations_help">Il ritmo degli sfondi animati, degli effetti del tema e delle immagini che si muovono da sole. Con 2x sono due volte più lenti; disattivati restano fermi, compresi gli sfondi in movimento, e si risparmia anche un po\' di batteria.</string>
+    <string name="settings_frame_generation">Generazione di fotogrammi</string>
+    <string name="settings_frame_generation_off">Disattivata</string>
+    <string name="settings_frame_generation_performance">Prestazioni</string>
+    <string name="settings_frame_generation_quality">Qualità</string>
+    <string name="settings_frame_generation_global">Come nelle impostazioni generali</string>
+    <string name="settings_help_frame_generation">Aggiunge fotogrammi tra quelli del gioco, così il movimento appare più fluido: 30 fps sembrano 60. Un gioco a 60 fps richiede uno schermo da 120 Hz.\n\nPrestazioni: carica meno il chip grafico, per dispositivi meno potenti. Nelle scene veloci le sbavature si notano di più.\nQualità: segue il movimento con più precisione e l\'immagine è più pulita, ma il carico è maggiore.\n\nAggiunge un piccolo ritardo (circa un fotogramma) e richiede V-Sync. Se il chip grafico non tiene il passo, la funzione si mette in pausa da sola per non rallentare il gioco.\n\nContatore FPS 30 → 60: quanti ne dà il gioco e quanti se ne vedono sullo schermo.</string>
 </resources>

@@ -75,6 +75,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
@@ -184,6 +185,8 @@ fun LibraryScreen(
     viewModel: LibraryViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val recentClear = rememberRecentGamesClear<com.sbro.emucorev.data.InstalledVitaGame>()
+    val recentGames = recentClear.shown(uiState.recentItems)
     LifecycleStartEffect(viewModel) {
         viewModel.refreshIfChanged()
         onStopOrDispose { }
@@ -268,7 +271,7 @@ fun LibraryScreen(
     val coverArt = remember(context) { CoverArtRepository.get(context) }
     val coverStyle by coverArt.style.collectAsState()
     // On a TV the page starts on its first game: a recent one, or else the first of the list.
-    val startGame = uiState.items.firstOrNull().takeUnless { showRecentGames && uiState.recentItems.isNotEmpty() }
+    val startGame = uiState.items.firstOrNull().takeUnless { showRecentGames && recentGames.isNotEmpty() }
     val prefetchCover: suspend (String) -> Unit = remember(context, uiState.items, uiState.artworkVersion, coverStyle) {
         val gamesById = uiState.items.associateBy { it.titleId }
         val load: suspend (String) -> Unit = { titleId ->
@@ -609,17 +612,24 @@ fun LibraryScreen(
                 }
             }
         } else {
-            if (showRecentGames && uiState.recentItems.isNotEmpty()) {
+            if (showRecentGames && recentGames.isNotEmpty()) {
                 item(key = "recent", contentType = "recent") {
                     CompositionLocalProvider(LocalBringIntoViewSpec provides defaultFocusScroll) {
                         LibraryRecentRow(
-                            games = uiState.recentItems,
+                            games = recentGames,
                             artworkVersion = uiState.artworkVersion,
                             coverScale = customization.coverSizePercent / 100f,
                             onLaunchGame = onLaunchGame,
                             contextMenu = gameContextMenu,
                             startFocus = startFocus,
-                            onClear = viewModel::clearRecentGames
+                            clear = recentClear,
+                            onClear = {
+                                recentClear.start(
+                                    now = { uiState.recentItems },
+                                    onClear = viewModel::clearRecentGames,
+                                    onFocusLost = { startFocus.requestFocus() }
+                                )
+                            }
                         )
                     }
                 }
@@ -636,7 +646,7 @@ fun LibraryScreen(
                 val cardInteraction = remember(game.titleId) { MutableInteractionSource() }
                 val pressed by cardInteraction.collectIsPressedAsState()
                 val pressScale by animateFloatAsState(if (pressed) 0.985f else 1f, tween(100), label = "library-list-press")
-                Box {
+                Box(glidesUp(recentClear)) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -704,7 +714,7 @@ fun LibraryScreen(
                 key = { row -> row.firstOrNull()?.titleId ?: row.hashCode().toString() }
             ) { rowItems ->
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = glidesUp(recentClear).fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     rowItems.forEach { game ->
@@ -1094,10 +1104,12 @@ private fun LibraryRecentRow(
     onLaunchGame: (String) -> Unit,
     contextMenu: @Composable (com.sbro.emucorev.data.InstalledVitaGame, Boolean, () -> Unit) -> Unit,
     startFocus: FocusRequester,
+    clear: RecentGamesClear<com.sbro.emucorev.data.InstalledVitaGame>,
     onClear: () -> Unit
 ) {
+    val rowState = rememberLazyListState()
     val tv = LocalTvUiEnvironment.current.enabled
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth().then(clear.row())) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1110,24 +1122,25 @@ private fun LibraryRecentRow(
             )
             if (!tv) {
                 RecentDivider(Modifier.weight(1f))
-                ClearRecentGames(onClear)
+                ClearRecentGames(ready = { !clear.running }, onClear = onClear)
             }
         }
         FadingLazyRow(
+            state = rowState,
             modifier = Modifier
                 .horizontalBleed(ScreenHorizontalPadding)
                 .padding(top = 8.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = ScreenHorizontalPadding),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(games, key = { "recent_${it.titleId}" }) { game ->
+            itemsIndexed(games, key = { _, game -> "recent_${game.titleId}" }) { index, game ->
                 val launchClick = rememberDebouncedClick { onLaunchGame(game.titleId) }
                 var menuExpanded by remember(game.titleId) { mutableStateOf(false) }
                 var is3dCover by remember(game.titleId, game.iconPath, artworkVersion) { mutableStateOf(false) }
                 val interaction = remember(game.titleId) { MutableInteractionSource() }
                 val pressed by interaction.collectIsPressedAsState()
                 val pressScale by animateFloatAsState(if (pressed) 0.95f else 1f, tween(100), label = "library-recent-press")
-                Box(modifier = Modifier.width(108.dp * coverScale)) {
+                Box(modifier = Modifier.width(108.dp * coverScale).then(clear.cover { index - rowState.firstVisibleItemIndex })) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1180,10 +1193,10 @@ private fun RecentDivider(modifier: Modifier = Modifier) {
 
 /** The button at the end of the "Recently opened" line; it asks first. */
 @Composable
-private fun ClearRecentGames(onClear: () -> Unit) {
-    var asking by remember { mutableStateOf(false) }
+private fun ClearRecentGames(ready: () -> Boolean, onClear: () -> Unit) {
+    var asking by rememberSaveable { mutableStateOf(false) }
     TextButton(
-        onClick = { asking = true },
+        onClick = { if (ready()) asking = true },
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
         modifier = Modifier.heightIn(min = 36.dp)
     ) {

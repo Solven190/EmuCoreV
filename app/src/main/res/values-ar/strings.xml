@@ -2316,6 +2316,9 @@
     <string name="controls_touch_stick_response_help">«دقيق» يمنح تحكمًا أكبر قرب المركز، وهو مناسب للتصويب. «سريع» يصل إلى الميل الكامل أبكر، وهو مناسب للجري والقيادة.</string>
     <string name="controls_touch_stick_snap8">حصر العصا في 8 اتجاهات</string>
     <string name="controls_touch_stick_snap8_desc">تحتفظ عصي الشاشة بمقدار الميل لكنها تتجه أفقيًا أو عموديًا أو قطريًا فقط، مثل D-pad.</string>
+    <string name="controls_touch_through">اللمس عبر أزرار الشاشة</string>
+    <string name="controls_touch_through_on">تشغيل</string>
+    <string name="controls_touch_through_desc">الضغط على زر على الشاشة يلمس أيضًا شاشة اللعبة تحته، فيمكن استخدام عناصر اللمس في اللعبة دون تحريك الأزرار. لا يشمل ذلك عصي الشاشة. أوقفه للعبة تستجيب لهذه اللمسات بالخطأ.</string>
     <string name="controls_overlay_auto_dim">تعتيم الأزرار عند عدم الاستخدام</string>
     <string name="controls_overlay_auto_dim_off">إيقاف</string>
     <string name="controls_seconds_value">%1$d ث</string>
@@ -2838,4 +2841,10 @@
     <string name="settings_animation_game_menu_help">المدة التي تستغرقها القائمة فوق اللعبة ومقبضها ولوحة الإجراءات السريعة للظهور والاختفاء. تستمر اللعبة بعد اختفاء القائمة، فكلما قصر الوقت عدت أسرع.</string>
     <string name="settings_animation_decorations">الخلفيات والزينة</string>
     <string name="settings_animation_decorations_help">وتيرة الخلفيات الحية وتأثيرات السمات والصور التي تتحرك من تلقاء نفسها. مع 2x تصبح أبطأ بمرتين، وعند الإيقاف تثبت في مكانها هي والخلفيات المتحركة، وهذا يوفر بعض طاقة البطارية.</string>
+    <string name="settings_frame_generation">توليد الإطارات</string>
+    <string name="settings_frame_generation_off">إيقاف</string>
+    <string name="settings_frame_generation_performance">الأداء</string>
+    <string name="settings_frame_generation_quality">الجودة</string>
+    <string name="settings_frame_generation_global">كما في الإعدادات العامة</string>
+    <string name="settings_help_frame_generation">يضيف إطارات بين إطارات اللعبة فتبدو الحركة أكثر سلاسة: 30 إطارًا في الثانية مثل 60. واللعبة التي تعمل بمعدل 60 إطارًا تحتاج إلى شاشة 120 هرتز.\n\n«الأداء»: حمل أقل على معالج الرسومات، للأجهزة الأضعف. تكون الآثار الضبابية أوضح في المشاهد السريعة.\n«الجودة»: يتتبع الحركة بدقة أكبر والصورة أنقى، لكن الحمل أعلى.\n\nيضيف تأخيرًا بسيطًا (نحو إطار واحد) ويتطلب V-Sync. إذا لم يلحق معالج الرسومات يتوقف مؤقتًا من تلقاء نفسه حتى لا تتباطأ اللعبة.\n\nعداد FPS ⁦30 → 60⁩: ما تقدمه اللعبة ثم ما يظهر على الشاشة.</string>
 </resources>

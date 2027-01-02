@@ -2277,6 +2277,9 @@
     <string name="controls_touch_stick_response_help">「精密」は中心付近を細かく操作でき、照準に向いています。「高速」は早く最大まで倒れるので、走る場面や運転に向いています。</string>
     <string name="controls_touch_stick_snap8">スティックを8方向に固定</string>
     <string name="controls_touch_stick_snap8_desc">画面スティックの倒し具合はそのままで、向きは方向キーのように上下左右と斜めだけになります。</string>
+    <string name="controls_touch_through">画面ボタン越しのタッチ</string>
+    <string name="controls_touch_through_on">オン</string>
+    <string name="controls_touch_through_desc">画面ボタンを押すと、その下のゲーム画面にもタッチします。ボタンを動かさずにゲームのタッチ操作が使えます。画面スティックは対象外です。誤って反応するゲームではオフにしてください。</string>
     <string name="controls_overlay_auto_dim">操作しないときボタンを薄く</string>
     <string name="controls_overlay_auto_dim_off">オフ</string>
     <string name="controls_seconds_value">%1$d秒</string>
@@ -2799,4 +2802,10 @@
     <string name="settings_animation_game_menu_help">ゲーム上のメニュー、そのハンドル、クイック操作パネルが表示されたり消えたりする時間です。メニューが消えてからゲームが再開するため、短いほど早く戻れます。</string>
     <string name="settings_animation_decorations">背景と装飾</string>
     <string name="settings_animation_decorations_help">ライブ背景、テーマの効果、自動で動く絵の速さです。2xで半分の速さになり、オフにすると動く壁紙も含めて静止し、バッテリーの節約にもなります。</string>
+    <string name="settings_frame_generation">フレーム生成</string>
+    <string name="settings_frame_generation_off">オフ</string>
+    <string name="settings_frame_generation_performance">パフォーマンス</string>
+    <string name="settings_frame_generation_quality">品質</string>
+    <string name="settings_frame_generation_global">全体設定に従う</string>
+    <string name="settings_help_frame_generation">ゲームのフレームの間に追加のフレームを入れ、動きをより滑らかに見せます（30fpsが60のように見えます）。60fpsのゲームには120Hzの画面が必要です。\n\n「パフォーマンス」：GPUの負荷が軽く、性能の低い端末向けです。速い場面ではにじみが目立ちやすくなります。\n「品質」：動きをより正確に追い、映像がきれいになりますが、負荷は高くなります。\n\nわずかな遅延（約1フレーム）が加わり、V-Syncが必要です。GPUの処理が追いつかないときは、ゲームが遅くならないよう自動で一時停止します。\n\nFPSカウンターの 30 → 60：ゲームのフレーム数と画面に表示されるフレーム数です。</string>
 </resources>

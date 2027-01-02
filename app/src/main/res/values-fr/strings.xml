@@ -2286,6 +2286,9 @@
     <string name="controls_touch_stick_response_help">« Précise » donne plus de contrôle près du centre, pour viser. « Rapide » atteint plus tôt l\'inclinaison maximale, pour courir et conduire.</string>
     <string name="controls_touch_stick_snap8">Sticks sur 8 directions</string>
     <string name="controls_touch_stick_snap8_desc">Les sticks à l\'écran gardent leur inclinaison, mais ne pointent que tout droit ou en diagonale, comme un D-pad.</string>
+    <string name="controls_touch_through">Toucher à travers les boutons</string>
+    <string name="controls_touch_through_on">Oui</string>
+    <string name="controls_touch_through_desc">Un appui sur un bouton à l\'écran touche aussi l\'écran du jeu en dessous : les éléments tactiles du jeu sont utilisables sans déplacer les boutons. Les sticks à l\'écran ne sont pas concernés. À désactiver pour un jeu qui y réagit par erreur.</string>
     <string name="controls_overlay_auto_dim">Estomper les commandes inutilisées</string>
     <string name="controls_overlay_auto_dim_off">Non</string>
     <string name="controls_seconds_value">%1$d s</string>
@@ -2808,4 +2811,10 @@
     <string name="settings_animation_game_menu_help">Le temps que mettent le menu affiché sur le jeu, sa poignée et le panneau d’actions rapides à apparaître et à disparaître. Le jeu reprend une fois le menu parti : une durée plus courte vous y ramène plus vite.</string>
     <string name="settings_animation_decorations">Arrière-plans et décors</string>
     <string name="settings_animation_decorations_help">Le rythme des arrière-plans animés, des effets du thème et des images qui bougent d’elles-mêmes. Avec 2x, ils sont deux fois plus lents ; désactivés, ils restent immobiles, fonds d’écran animés compris, ce qui économise aussi un peu de batterie.</string>
+    <string name="settings_frame_generation">Génération d’images</string>
+    <string name="settings_frame_generation_off">Désactivée</string>
+    <string name="settings_frame_generation_performance">Performances</string>
+    <string name="settings_frame_generation_quality">Qualité</string>
+    <string name="settings_frame_generation_global">Comme dans les réglages généraux</string>
+    <string name="settings_help_frame_generation">Ajoute des images entre celles du jeu pour un mouvement plus fluide : 30 i/s ressemblent à 60. Un jeu à 60 i/s a besoin d\'un écran de 120 Hz.\n\nPerformances : charge moins la puce graphique, pour les appareils modestes. Les traînées se voient davantage dans les scènes rapides.\nQualité : suit le mouvement plus précisément, l\'image est plus nette, mais la charge est plus élevée.\n\nAjoute un léger retard (environ une image) et nécessite la V-Sync. Si la puce graphique ne suit pas, la fonction se met en pause d\'elle-même pour ne pas ralentir le jeu.\n\nCompteur de FPS 30 → 60 : ce que donne le jeu et ce qui s\'affiche à l\'écran.</string>
 </resources>

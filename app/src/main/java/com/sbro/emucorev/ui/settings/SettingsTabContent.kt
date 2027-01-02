@@ -3,6 +3,7 @@
 
 package com.sbro.emucorev.ui.settings
 
+import com.sbro.emucorev.ui.common.frameGenerationLabel
 import com.sbro.emucorev.ui.common.TitleWithHelp
 import com.sbro.emucorev.ui.common.helpAside
 import com.sbro.emucorev.ui.common.HelpAside
@@ -473,6 +474,15 @@ private fun graphicsBlocks(
                     }
                 }
             }
+            row("frame-generation", searchAs(R.string.settings_frame_generation, R.string.settings_help_frame_generation)) {
+                Chips(stringResource(R.string.settings_frame_generation), stringResource(R.string.settings_help_frame_generation), {
+                    viewModel.updateCoreSettings { it.copy(frameGeneration = defaults.frameGeneration) }
+                }) {
+                    for (mode in LiveGraphicsSettings.frameGenerationModes) {
+                        TextChip(mode, stringResource(frameGenerationLabel(mode)), uiState.coreConfig.frameGeneration, viewModel) { config, value -> config.copy(frameGeneration = value) }
+                    }
+                }
+            }
             row("memory-mapping", searchAs(R.string.settings_gpu_memory_mapping, R.string.settings_help_gpu_memory_mapping)) {
                 Chips(stringResource(R.string.settings_gpu_memory_mapping), stringResource(R.string.settings_help_gpu_memory_mapping), {
                     viewModel.updateCoreSettings { it.copy(memoryMapping = defaults.memoryMapping) }
@@ -719,6 +729,7 @@ private fun controlsBlocks(
     val gamepad = stringResource(R.string.settings_gamepad_section)
     val remapTerms = listOfNotNull(
         searchAs(R.string.controls_remap_title, R.string.controls_remap_desc),
+        searchAs(R.string.controls_touch_through, R.string.controls_touch_through_desc).takeIf { touch },
         searchAs(R.string.controls_floating_left_stick, R.string.controls_floating_stick_desc).takeIf { touch },
         searchAs(R.string.controls_floating_right_stick, R.string.controls_floating_stick_desc).takeIf { touch },
         searchAs(R.string.controls_touch_stick_deadzone, R.string.controls_touch_stick_deadzone_help).takeIf { touch },

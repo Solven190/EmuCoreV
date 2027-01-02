@@ -2277,6 +2277,9 @@
     <string name="controls_touch_stick_response_help">“Presisi” memberi kendali lebih di dekat titik tengah, bagus untuk membidik. “Cepat” lebih dulu mencapai kemiringan penuh, cocok untuk berlari dan menyetir.</string>
     <string name="controls_touch_stick_snap8">Kunci stik ke 8 arah</string>
     <string name="controls_touch_stick_snap8_desc">Stik layar tetap mengikuti besar kemiringan, tetapi hanya mengarah lurus atau diagonal, seperti D-pad.</string>
+    <string name="controls_touch_through">Sentuhan menembus tombol layar</string>
+    <string name="controls_touch_through_on">Aktif</string>
+    <string name="controls_touch_through_desc">Menekan tombol layar juga menyentuh layar game di bawahnya, jadi elemen sentuh game bisa dipakai tanpa memindahkan tombol. Stik layar tidak termasuk. Matikan untuk game yang keliru bereaksi terhadap sentuhan ini.</string>
     <string name="controls_overlay_auto_dim">Redupkan tombol saat tidak dipakai</string>
     <string name="controls_overlay_auto_dim_off">Nonaktif</string>
     <string name="controls_seconds_value">%1$d dtk</string>
@@ -2799,4 +2802,10 @@
     <string name="settings_animation_game_menu_help">Lama menu di atas game, pegangannya, dan panel tindakan cepat muncul dan menghilang. Game berlanjut setelah menu hilang, jadi waktu yang lebih singkat membuat Anda kembali lebih cepat.</string>
     <string name="settings_animation_decorations">Latar belakang dan hiasan</string>
     <string name="settings_animation_decorations_help">Laju latar belakang hidup, efek tema, dan gambar yang bergerak sendiri. Dengan 2x menjadi dua kali lebih lambat; jika dimatikan semuanya diam, termasuk wallpaper bergerak, sehingga baterai juga sedikit lebih hemat.</string>
+    <string name="settings_frame_generation">Pembuatan frame</string>
+    <string name="settings_frame_generation_off">Nonaktif</string>
+    <string name="settings_frame_generation_performance">Performa</string>
+    <string name="settings_frame_generation_quality">Kualitas</string>
+    <string name="settings_frame_generation_global">Seperti di setelan umum</string>
+    <string name="settings_help_frame_generation">Menambahkan frame di antara frame game sehingga gerakan terlihat lebih mulus: 30 fps seperti 60. Game 60 fps memerlukan layar 120 Hz.\n\nPerforma: beban chip grafis lebih ringan, untuk perangkat yang lebih lemah. Noda di adegan cepat lebih terlihat.\nKualitas: mengikuti gerakan dengan lebih tepat dan gambar lebih bersih, tetapi bebannya lebih besar.\n\nMenambah sedikit jeda (sekitar satu frame) dan memerlukan V-Sync. Jika chip grafis tidak sanggup, fitur ini berhenti sementara dengan sendirinya agar game tidak melambat.\n\nPenghitung FPS 30 → 60: yang dihasilkan game dan yang terlihat di layar.</string>
 </resources>

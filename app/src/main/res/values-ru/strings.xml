@@ -2291,6 +2291,9 @@
     <string name="controls_touch_stick_response_help">«Точный» даёт больше контроля у центра, что удобно для прицеливания. «Быстрый» раньше доходит до полного наклона — хорошо для бега и вождения.</string>
     <string name="controls_touch_stick_snap8">Привязка стика к 8 направлениям</string>
     <string name="controls_touch_stick_snap8_desc">Экранные стики сохраняют силу наклона, но указывают только прямо или по диагонали, как крестовина.</string>
+    <string name="controls_touch_through">Касания сквозь экранные кнопки</string>
+    <string name="controls_touch_through_on">Вкл.</string>
+    <string name="controls_touch_through_desc">Нажатие на экранную кнопку одновременно касается экрана игры под ней, поэтому сенсорные элементы игры доступны без переноса кнопок. Экранных стиков это не касается. Отключите для игры, которая ошибочно реагирует на такие касания.</string>
     <string name="controls_overlay_auto_dim">Приглушать кнопки в покое</string>
     <string name="controls_overlay_auto_dim_off">Выкл.</string>
     <string name="controls_seconds_value">%1$d с</string>
@@ -2813,4 +2816,10 @@
     <string name="settings_animation_game_menu_help">Сколько появляются и прячутся меню поверх игры, его ручка и панель быстрых действий. Игра продолжается, когда меню исчезло, поэтому с меньшим временем вы вернётесь быстрее.</string>
     <string name="settings_animation_decorations">Фоны и украшения</string>
     <string name="settings_animation_decorations_help">Темп живых фонов, эффектов темы и картинок, которые движутся сами. С 2x они вдвое медленнее; выключенные стоят на месте, подвижные обои тоже, и это немного экономит заряд.</string>
+    <string name="settings_frame_generation">Генерация кадров</string>
+    <string name="settings_frame_generation_off">Выключено</string>
+    <string name="settings_frame_generation_performance">Производительность</string>
+    <string name="settings_frame_generation_quality">Качество</string>
+    <string name="settings_frame_generation_global">Как в общих настройках</string>
+    <string name="settings_help_frame_generation">Добавляет кадры между кадрами игры, поэтому движение выглядит плавнее: 30 к/с как 60. Для игр на 60 к/с нужен экран 120 Гц.\n\n«Производительность»: меньше нагружает графический чип, для слабых устройств. В быстрых сценах размытые следы заметнее.\n«Качество»: точнее следит за движением, картинка чище, но нагрузка выше.\n\nДобавляет небольшую задержку (около одного кадра), нужен V-Sync. Если чип не успевает, генерация сама приостанавливается, чтобы игра не замедлилась.\n\nСчётчик FPS 30 → 60: сколько даёт игра и сколько видно на экране.</string>
 </resources>

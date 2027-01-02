@@ -3,6 +3,7 @@
 
 package com.sbro.emucorev.ui.gamemanager
 
+import com.sbro.emucorev.ui.common.frameGenerationLabel
 import com.sbro.emucorev.ui.common.ProvideGamepadShoulderActions
 import com.sbro.emucorev.ui.settings.settingsBlocks
 import com.sbro.emucorev.ui.settings.SettingsBlocksColumn
@@ -132,6 +133,7 @@ import com.sbro.emucorev.ui.settings.PerGameKeyboardMouseSettingsSection
 import com.sbro.emucorev.ui.settings.PerGameGamepadMappingSection
 import com.sbro.emucorev.ui.settings.GamepadStickTuningRows
 import com.sbro.emucorev.ui.settings.PerGameControlFeelItem
+import com.sbro.emucorev.ui.settings.PerGameTouchThroughItem
 import com.sbro.emucorev.ui.settings.PerGameInputRemapItem
 import com.sbro.emucorev.ui.settings.msaaOptions
 import com.sbro.emucorev.ui.theme.CardContentPadding
@@ -206,7 +208,9 @@ fun GameManagerScreen(
                 customDriverOverride = uiState.customDriverOverride,
                 onOpenGpuDriverManager = { onOpenGpuDriverManager(uiState.selectedTitleId) },
                 onUpdate = viewModel::updateSelected,
-                onDriverOverrideSelected = viewModel::selectCustomDriverOverride
+                onDriverOverrideSelected = viewModel::selectCustomDriverOverride,
+                frameGenerationOverride = uiState.frameGenerationOverride,
+                onFrameGenerationSelected = viewModel::selectFrameGeneration
             )
             GameManagerTab.Performance -> performanceProfileBlocks(uiState.config, uiState.defaults, viewModel::updateSelected)
             GameManagerTab.Audio -> audioProfileBlocks(uiState.config, uiState.defaults, viewModel::updateSelected)
@@ -245,6 +249,7 @@ fun GameManagerScreen(
                             key(titleId) {
                                 PerGameInputRemapItem(titleId)
                                 PerGameControlFeelItem(titleId)
+                                PerGameTouchThroughItem(titleId)
                             }
                         }
                     }
@@ -635,8 +640,9 @@ private fun graphicsProfileBlocks(
     customDriverOverride: String?,
     onOpenGpuDriverManager: () -> Unit,
     onUpdate: ((VitaCoreConfig) -> VitaCoreConfig) -> Unit,
-    onDriverOverrideSelected: (String?) -> Unit
-
+    onDriverOverrideSelected: (String?) -> Unit,
+    frameGenerationOverride: String?,
+    onFrameGenerationSelected: (String?) -> Unit
 ): List<SettingsBlock> {
     val title = stringResource(R.string.settings_tab_graphics)
     // Outlives its row, so that scrolling away does not stop a download of the patch list.
@@ -690,6 +696,23 @@ private fun graphicsProfileBlocks(
             row("screen-filter") {
                 ChoiceRow(stringResource(R.string.settings_core_screen_filter_label), stringResource(R.string.settings_help_screen_filter), config.screenFilter, LiveGraphicsSettings.screenFilters, { onUpdate { it.copy(screenFilter = defaults.screenFilter) } }) {
                     onUpdate { cfg -> cfg.copy(screenFilter = it) }
+                }
+            }
+            row("frame-generation") {
+                ChoiceContainer(
+                    stringResource(R.string.settings_frame_generation),
+                    stringResource(R.string.settings_help_frame_generation),
+                    onReset = { onFrameGenerationSelected(null) }
+                ) {
+                    for (mode in listOf<String?>(null) + LiveGraphicsSettings.frameGenerationModes) {
+                        FilterChip(
+                            shape = neonChipShape(),
+                            selected = frameGenerationOverride == mode,
+                            onClick = { onFrameGenerationSelected(mode) },
+                            colors = com.sbro.emucorev.ui.common.premiumFilterChipColors(),
+                            label = { Text(stringResource(frameGenerationLabel(mode))) }
+                        )
+                    }
                 }
             }
             row("memory-mapping") {

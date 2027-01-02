@@ -2275,6 +2275,9 @@
     <string name="controls_touch_stick_response_help">“精细”在中心附近更好控制，适合瞄准。“快速”更早推到底，适合奔跑和驾驶。</string>
     <string name="controls_touch_stick_snap8">摇杆固定为 8 个方向</string>
     <string name="controls_touch_stick_snap8_desc">屏幕摇杆保留推动幅度，但只指向上下左右和斜向，就像十字键。</string>
+    <string name="controls_touch_through">透过屏幕按键触摸</string>
+    <string name="controls_touch_through_on">开</string>
+    <string name="controls_touch_through_desc">按下屏幕按键时，也会触摸其下方的游戏画面，无需移动按键即可使用游戏的触摸元素。屏幕摇杆除外。如果某个游戏误响应这些触摸，请为它关闭此选项。</string>
     <string name="controls_overlay_auto_dim">不操作时淡化屏幕按键</string>
     <string name="controls_overlay_auto_dim_off">关闭</string>
     <string name="controls_seconds_value">%1$d 秒</string>
@@ -2797,4 +2800,10 @@
     <string name="settings_animation_game_menu_help">游戏上方的菜单、其拉手和快捷操作面板出现和隐藏所用的时间。菜单消失后游戏才会继续，因此时间越短，返回游戏越快。</string>
     <string name="settings_animation_decorations">背景和装饰</string>
     <string name="settings_animation_decorations_help">动态背景、主题特效和自动播放的图片的节奏。设为 2x 时速度减半；关闭后全部静止，动态壁纸也一样，还能省一点电。</string>
+    <string name="settings_frame_generation">帧生成</string>
+    <string name="settings_frame_generation_off">关闭</string>
+    <string name="settings_frame_generation_performance">性能</string>
+    <string name="settings_frame_generation_quality">画质</string>
+    <string name="settings_frame_generation_global">跟随通用设置</string>
+    <string name="settings_help_frame_generation">在游戏的帧之间插入额外的帧，让动作看起来更流畅：30 帧看起来像 60 帧。60 帧的游戏需要 120 Hz 的屏幕。\n\n“性能”：图形芯片负载较低，适合性能较弱的设备。快速场景中的拖影会更明显。\n“画质”：更准确地跟踪运动，画面更干净，但负载更高。\n\n会增加少量延迟（约一帧），并需要开启 V-Sync。图形芯片跟不上时会自动暂停，以免拖慢游戏。\n\nFPS 计数器 30 → 60：游戏给出的帧数和屏幕上看到的帧数。</string>
 </resources>

@@ -2299,6 +2299,9 @@
     <string name="controls_touch_stick_response_help">Precise gives more control near the centre for aiming. Fast reaches full tilt sooner, good for running and driving.</string>
     <string name="controls_touch_stick_snap8">8-way stick snapping</string>
     <string name="controls_touch_stick_snap8_desc">On-screen sticks keep their tilt but point straight or diagonally, like a D-pad.</string>
+    <string name="controls_touch_through">Touches through on-screen buttons</string>
+    <string name="controls_touch_through_on">On</string>
+    <string name="controls_touch_through_desc">A press on an on-screen button also touches the game\'s own screen under it, so touch items of a game can be used without moving the buttons. The on-screen sticks are left out. Switch it off for a game that reacts to such touches by mistake.</string>
     <string name="controls_overlay_auto_dim">Dim idle controls</string>
     <string name="controls_overlay_auto_dim_off">Off</string>
     <string name="controls_seconds_value">%1$d s</string>
@@ -2521,6 +2524,7 @@
     <string name="help_input_swap_shoulders" translatable="false">@string/controls_swap_shoulders_desc</string>
     <string name="help_input_swap_sticks" translatable="false">@string/controls_swap_sticks_desc</string>
     <string name="help_input_toggle_buttons" translatable="false">@string/controls_toggle_buttons_desc</string>
+    <string name="help_input_touch_through" translatable="false">@string/controls_touch_through_desc</string>
     <string name="help_input_touch_stick_snap8" translatable="false">@string/controls_touch_stick_snap8_desc</string>
     <string name="help_input_turbo" translatable="false">@string/controls_turbo_desc</string>
     <string name="help_input_mouse_sensitivity" translatable="false">@string/settings_mouse_sensitivity_desc</string>
@@ -2854,4 +2858,10 @@
     <string name="settings_animation_game_menu_help">How long the menu over a game, its handle and the quick actions panel take to appear and hide. The game goes on once the menu is gone, so a shorter time brings you back sooner.</string>
     <string name="settings_animation_decorations">Backgrounds and decorations</string>
     <string name="settings_animation_decorations_help">The pace of live backgrounds, theme effects and pictures that move by themselves. 2x makes them twice as slow; switched off, they stand still, moving wallpapers too, which also saves some battery.</string>
+    <string name="settings_frame_generation">Frame generation</string>
+    <string name="settings_frame_generation_off">Off</string>
+    <string name="settings_frame_generation_performance">Performance</string>
+    <string name="settings_frame_generation_quality">Quality</string>
+    <string name="settings_frame_generation_global">As in general settings</string>
+    <string name="settings_help_frame_generation">Adds extra frames between the frames of the game, so movement looks smoother: 30 fps looks like 60. A game at 60 fps needs a 120 Hz screen.\n\nPerformance: less load on the graphics chip, for weaker devices. Smudges in fast scenes are easier to notice.\nQuality: follows movement more precisely, so the picture is cleaner, but the load is higher.\n\nAdds a small delay (about one frame) and needs V-Sync. If the graphics chip cannot keep up, it pauses by itself so that the game does not slow down.\n\nFPS counter 30 → 60: what the game gives and what you see on the screen.</string>
 </resources>

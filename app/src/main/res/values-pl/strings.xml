@@ -2291,6 +2291,9 @@
     <string name="controls_touch_stick_response_help">„Precyzyjna” daje większą kontrolę przy środku, co pomaga w celowaniu. „Szybka” wcześniej dochodzi do pełnego wychylenia – dobra do biegania i jazdy.</string>
     <string name="controls_touch_stick_snap8">Przyciąganie gałki do 8 kierunków</string>
     <string name="controls_touch_stick_snap8_desc">Gałki na ekranie zachowują siłę wychylenia, ale wskazują tylko prosto lub po skosie, jak D-pad.</string>
+    <string name="controls_touch_through">Dotyk przez przyciski ekranowe</string>
+    <string name="controls_touch_through_on">Wł.</string>
+    <string name="controls_touch_through_desc">Naciśnięcie przycisku ekranowego dotyka też ekranu gry pod nim, więc elementów dotykowych gry można używać bez przesuwania przycisków. Nie dotyczy gałek ekranowych. Wyłącz w grze, która błędnie reaguje na takie dotknięcia.</string>
     <string name="controls_overlay_auto_dim">Przygaszaj nieużywane przyciski</string>
     <string name="controls_overlay_auto_dim_off">Wył.</string>
     <string name="controls_seconds_value">%1$d s</string>
@@ -2813,4 +2816,10 @@
     <string name="settings_animation_game_menu_help">Jak długo pojawia się i znika menu nad grą, jego uchwyt i panel szybkich akcji. Gra rusza dalej, gdy menu zniknie, więc krótszy czas oznacza szybszy powrót.</string>
     <string name="settings_animation_decorations">Tła i ozdoby</string>
     <string name="settings_animation_decorations_help">Tempo żywych teł, efektów motywu i obrazków, które ruszają się same. Przy 2x są dwa razy wolniejsze; wyłączone stoją w miejscu, także ruchome tapety, co oszczędza też trochę baterii.</string>
+    <string name="settings_frame_generation">Generowanie klatek</string>
+    <string name="settings_frame_generation_off">Wyłączone</string>
+    <string name="settings_frame_generation_performance">Wydajność</string>
+    <string name="settings_frame_generation_quality">Jakość</string>
+    <string name="settings_frame_generation_global">Jak w ustawieniach ogólnych</string>
+    <string name="settings_help_frame_generation">Dodaje klatki między klatkami gry, więc ruch wygląda płynniej: 30 kl./s jak 60. Gra działająca w 60 kl./s wymaga ekranu 120 Hz.\n\nWydajność: mniej obciąża układ graficzny, dla słabszych urządzeń. W szybkich scenach smugi są bardziej widoczne.\nJakość: dokładniej śledzi ruch, obraz jest czystszy, ale obciążenie większe.\n\nDodaje niewielkie opóźnienie (około jednej klatki) i wymaga V-Sync. Gdy układ graficzny nie nadąża, funkcja sama się wstrzymuje, aby gra nie zwolniła.\n\nLicznik FPS 30 → 60: ile daje gra i ile widać na ekranie.</string>
 </resources>

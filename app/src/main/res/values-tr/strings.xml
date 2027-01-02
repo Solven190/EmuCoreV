@@ -2281,6 +2281,9 @@
     <string name="controls_touch_stick_response_help">“Hassas”, merkeze yakın yerde daha çok kontrol sağlar ve nişan almaya yardımcı olur. “Hızlı”, tam eğime daha erken ulaşır; koşmak ve araç sürmek için iyidir.</string>
     <string name="controls_touch_stick_snap8">Çubuğu 8 yöne sabitle</string>
     <string name="controls_touch_stick_snap8_desc">Ekran çubukları eğim gücünü korur ama D-pad gibi yalnızca düz veya çapraz yönü gösterir.</string>
+    <string name="controls_touch_through">Ekran düğmelerinin altına dokunma</string>
+    <string name="controls_touch_through_on">Açık</string>
+    <string name="controls_touch_through_desc">Bir ekran düğmesine basmak, altındaki oyun ekranına da dokunur; oyunun dokunmatik öğeleri düğmeler taşınmadan kullanılabilir. Ekran çubukları bunun dışındadır. Bu dokunuşlara yanlışlıkla tepki veren oyunlarda kapatın.</string>
     <string name="controls_overlay_auto_dim">Kullanılmayan tuşları soldur</string>
     <string name="controls_overlay_auto_dim_off">Kapalı</string>
     <string name="controls_seconds_value">%1$d sn</string>
@@ -2803,4 +2806,10 @@
     <string name="settings_animation_game_menu_help">Oyunun üzerindeki menünün, tutamağının ve hızlı işlemler panelinin görünme ve gizlenme süresi. Oyun, menü gittikten sonra devam eder; süre kısaldıkça oyuna daha çabuk dönersiniz.</string>
     <string name="settings_animation_decorations">Arka planlar ve süslemeler</string>
     <string name="settings_animation_decorations_help">Canlı arka planların, tema efektlerinin ve kendi kendine hareket eden resimlerin temposu. 2x ile iki kat yavaşlar; kapatıldığında hareketli duvar kağıtları dahil hepsi durur, bu da biraz pil tasarrufu sağlar.</string>
+    <string name="settings_frame_generation">Kare üretimi</string>
+    <string name="settings_frame_generation_off">Kapalı</string>
+    <string name="settings_frame_generation_performance">Performans</string>
+    <string name="settings_frame_generation_quality">Kalite</string>
+    <string name="settings_frame_generation_global">Genel ayarlardaki gibi</string>
+    <string name="settings_help_frame_generation">Oyunun kareleri arasına yeni kareler ekler, böylece hareket daha akıcı görünür: 30 fps 60 gibi. 60 fps çalışan bir oyun için 120 Hz ekran gerekir.\n\nPerformans: grafik yongasını daha az yorar, daha zayıf cihazlar içindir. Hızlı sahnelerde izler daha belirgindir.\nKalite: hareketi daha doğru izler, görüntü daha temizdir ama yük daha fazladır.\n\nKüçük bir gecikme ekler (yaklaşık bir kare) ve V-Sync gerektirir. Grafik yongası yetişemezse oyun yavaşlamasın diye kendiliğinden duraklar.\n\nFPS sayacı 30 → 60: oyunun verdiği ve ekranda görünen kare sayısı.</string>
 </resources>
